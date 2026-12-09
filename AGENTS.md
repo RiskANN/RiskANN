@@ -31,7 +31,8 @@ reverted on its own.
 | 5. Bench streams synthetic base vectors into the build | `fb98f22` | 300k × 128: peak RSS 743 → 436 MiB; output byte-identical |
 | 6. Cache page buffers from a recycling slab pool | `42f031f` | 300k × 128, 256 MiB cache: peak RSS 435 → 263 MiB; 50k, 8 MiB cache: 97 → 39 MiB; output byte-identical |
 | 7. Baseline: `standard` suite on all five backends, 256 MiB cache | `fc5c51d` | See "Baseline" below; results in `bench_results/baseline-256mib/` |
-| 8. Remove the server, web console and server-only engine code | (this commit) | Benchmark only; seeded runs give identical recall, visit and distance counts, out-degree and disk size (`--build-threads` 1 and 8) |
+| 8. Remove the server, web console and server-only engine code | `096a2dd` | Benchmark only; seeded runs give identical recall, visit and distance counts, out-degree and disk size (`--build-threads` 1 and 8) |
+| 9. Bench environment script for the maintainer's machine | (this commit) | cgroup memory limit, device-wide vs own I/O, cgroup peak memory; found btrfs compression skewing backends (see "Bench environment") |
 
 The original problem and its measurement: with `O_DIRECT`, every 128–256 byte
 record access was a 4 KiB transfer, every write a 4 KiB read-modify-write, and
@@ -136,6 +137,54 @@ cargo run --release -p engine --bin riskann-bench --no-default-features \
 - `bench_results/summary.csv` from before `4741d06` has an older column layout;
   the bench refuses to append to it. Move it or use another `--out`.
 
+### Bench environment (maintainer's machine)
+
+`scripts/hw-ryzen7435hs-micron512/bench-env.sh` is the measurement setup for
+**one machine**: Ryzen 7 7435HS (8 cores / 16 threads), 24 GiB RAM with zram
+swap, Micron 512 GB NVMe (`nvme0n1`, btrfs `/`, `compress=zstd:4`), Gentoo
+with OpenRC and cgroup v2 (the user is in group `cgroup`, so no root is
+needed). On another machine, copy the directory and change its settings
+block. **Run it before every benchmark on that machine:**
+
+```bash
+S=scripts/hw-ryzen7435hs-micron512/bench-env.sh
+$S setup      # cgroup /sys/fs/cgroup/riskann: memory.max 16G, swap off;
+              # work dir ~/.work/riskann-work with btrfs compression off; then check
+$S check      # CPU policy, power, and other programs' disk traffic over 5 s
+$S run --out bench_results/x --label name -- \
+   target/release/riskann-bench run ... --work-dir ~/.work/riskann-work --out bench_results/x
+$S status
+$S teardown   # close it: removes the cgroup and /dev/shm scratch; keeps the work dir
+```
+
+- `run` executes the command in a fresh child cgroup and writes
+  `env-<label>-<time>.json` next to the results: cgroup `memory.peak` (RSS
+  **plus** page cache, the real footprint under the limit), memory events
+  (`max` = times the limit forced reclaim, `oom_kill`), the cgroup's own disk
+  I/O (`io.stat`), the whole device's I/O (`/sys/block/nvme0n1/stat`), their
+  difference as **foreign** I/O from other programs, CPU time, and the CPU
+  policy. A 1 s CSV time series is kept in `/dev/shm` during the run (so
+  recording does not use the disk under test) and copied out at the end.
+  It warns when foreign traffic exceeds 1 MiB/s.
+- `memory.swap.max = 0` is essential here: with zram, memory over the limit
+  would otherwise be swapped to RAM instead of being re-read from disk.
+- Verified 2026-12-09: `io.stat` counts both `O_DIRECT` and writeback
+  writes (200 MiB written each way: cgroup 200.0 / 200.3 MiB, device 200 /
+  201 MiB); a 20k × 64 bench run showed 10.2 MiB own writes, 0.5 MiB foreign.
+- **btrfs compression skews backend comparisons.** With `compress=zstd:4`,
+  buffered and mmap writes are compressed but `O_DIRECT` writes are not
+  (200 MiB of zeros written buffered reached the device as ~6 MiB). `setup`
+  sets `chattr +m` on the work dir (no root needed; new files inherit it).
+  Collections must be created **inside** that directory.
+- Normal desktop use wrote ~5 MiB/s to the device (10 s sample, 1.2 % busy:
+  syncthing, browsers). Final runs: close programs, run from a TTY, check
+  that `check` shows near-zero traffic, and set the CPU policy as root:
+  `echo performance | tee /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference`
+  (default here is governor `powersave` with EPP `power`, which lowers clock
+  speed under light load). Record what you used; the script stores it.
+- CPU pinning: `RISKANN_BENCH_CPUS=2-15 $S run ...` sets the child
+  cgroup's `cpuset.cpus`. Default off; see the open item on pinning.
+
 ### Baseline (in-memory, all backends)
 
 `standard` suite, `--cache-mb 256 --build-threads 0`, at `42f031f`, release,
@@ -164,6 +213,12 @@ bench_results/baseline-256mib [ef]` prints them.
   copying while the shard lock is held) is a possible later item.
 - Compare a change against this baseline with the same command and two runs
   back to back before claiming a difference.
+- Caveat found later (step 9): the baseline ran on btrfs with
+  `compress=zstd:4` and no `chattr +m`, outside the cgroup, with EPP
+  `power`. The data fitted in memory, so search numbers are unlikely to be
+  affected much, but the build write volumes of mmap/buffered/io-uring were
+  compressed and direct-io's were not. Re-run it with `bench-env.sh` before
+  comparing disk-bound results against it.
 
 ## Known trade-offs
 
@@ -178,10 +233,11 @@ bench_results/baseline-256mib [ef]` prints them.
 
 ## Target test: public datasets larger than RAM
 
-The user will test with public ANN datasets larger than the development
-machine's 24 GiB of RAM (106 GB free on the NVMe as of 2026-12-09). Synthetic
-data from `riskann-bench` stays the tool for regression checks; the public
-sets are the real test.
+The user will test with public ANN datasets larger than a **16 GiB RAM
+budget**, enforced with the cgroup of `bench-env.sh` on the 24 GiB machine
+(105 GB free on the NVMe as of 2026-12-09). This matches the NeurIPS'23
+big-ann machine (8 vCPU, 16 GiB). Synthetic data from `riskann-bench` stays
+the tool for regression checks; the public sets are the real test.
 
 **Candidates** (big-ann-benchmarks / TEXMEX family; check sizes, formats and
 licences against each dataset's own page before relying on them):
@@ -197,15 +253,59 @@ Inner-product sets (e.g. Yandex Text-to-Image) need a metric RiskANN does not
 have (L2 and cosine only). All of these come as 1B vectors; tests use a prefix
 of the file (first N vectors).
 
-**Sizing** (calculated, R = 32, graph record = R × 4 B = 128 B):
-to exceed 24 GiB, `vectors.bin` needs about 67M Deep vectors or 50M SIFT
-vectors. Deep 100M: 38.4 GB vectors + 12.8 GB graph + 38.4 GB source file =
-~90 GB of disk, too close to the free space; Deep 80M (~72 GB) or SIFT 100M
-(51.2 + 12.8 + 12.8 GB source = ~77 GB) fit. A smaller download favours SIFT.
+**Verified facts** (research 2026-12-09 from the big-ann-benchmarks repo,
+HEAD requests and range reads of the files; URLs, sizes and sources in
+`docs/BENCHMARK_STANDARDS.md`):
+- `.u8bin/.i8bin/.fbin`: `u32 n, u32 d`, then row-major data; the header of
+  a 1B file says 1B, so the reader must take N. Ground truth: `u32 nq, u32
+  k`, nq·k `u32` ids, then nq·k `f32` **squared L2** distances, k = 100.
+  Published prefix GT is for the **first N** vectors.
+- Published GT sizes: BIGANN and Deep 10M/100M (no 1M); Turing and SPACEV
+  1M/10M/100M. `DEEP/base.10M.fbin` is **not** a prefix of the 1B file.
+- SIFT and SPACEV distances are integers, so ties at rank k are common;
+  big-ann counts tied neighbours as hits. SPACEV has exact duplicates.
+- Newer sets with prefix GT: **DINO-10B** (u8, 1024-d, L2, GT for the first
+  1M/5M/10M/20M…, CC BY-NC, added July 2026, not yet in papers); Caselaw
+  (f32 1536-d, unit norm, GT for 1M and full 7.4M); VectorDBBench Cohere-10M
+  (f32 768-d cosine, not normalised). Inner-product sets (Text2Image,
+  Wikipedia-Cohere-35M, MSMARCO-WebSearch) do not fit RiskANN's metrics.
+- Licences as stated: BIGANN CC0, Deep CC BY 4.0, Turing non-commercial
+  research, SPACEV O-UDA, DINO CC BY-NC 4.0.
+
+**Sizing** (calculated, R = 32, graph record = 128 B; disk = vectors +
+graph + source file): `vectors.bin` exceeds 16 GiB at ~34M BIGANN, ~45M Deep,
+~43M Turing/SPACEV, or ~4.2M DINO vectors.
+
+| Run | f32 vectors | Disk | Published GT |
+|---|---|---|---|
+| BIGANN-100M | 51.2 GB | 76.8 GB | yes |
+| SPACEV-100M | 40 GB | 62.8 GB | yes |
+| DINO-5M / 10M | 20.5 / 41 GB | 26.3 / 52.5 GB | yes |
+| Deep-100M / Turing-100M | 38.4 / 40 GB | 89.6 / 92.8 GB | yes (too tight on disk) |
 
 **Ladder:** 1M (fits RAM: validates the reader and recall against the
 published ground truth, all backends) → 10M with `--cache-mb` well below the
-data (undersized-cache behaviour at scale) → 50–100M, larger than RAM.
+data (undersized-cache behaviour at scale) → 100M (BIGANN or SPACEV) or
+DINO-5M/10M, larger than the 16 GiB budget. Dataset choice is still open.
+
+**Standard metrics** (big-ann NeurIPS'21 T2 and '23, DiskANN code, Starling,
+PipeANN, ann-benchmarks; research 2026-12-09, sources in
+`docs/BENCHMARK_STANDARDS.md`). What `riskann-bench` already
+reports: Recall@k sweep over `ef_search`, p50/p95/p99/mean latency on one
+thread, concurrent QPS (`--threads`), distance computations, visited and
+expanded nodes (= hops at beam width 1), page reads and device bytes per
+query (≈ DiskANN "mean I/Os"), build time, peak RSS (≈ big-ann `indexsize`),
+disk size, cold pass. Missing:
+- recall against **published GT with ties** (big-ann: tied distances within
+  1e-6 of the k-th count as hits; GT distances are squared L2);
+- **batch QPS** with all threads, all queries at once, **best of 5 runs**
+  (big-ann protocol; T2 ranks recall at ≥ 1500 QPS on 8 vCPU);
+- **p99.9 latency** (DiskANN code, big-ann `latency_999`);
+- **QPS and latency at Recall@10 = 0.9 / 0.95** (interpolated from the sweep);
+- latency at 1 thread and throughput at all threads reported side by side
+  (PipeANN convention);
+- beam width W (open item) and, for inserts, a NeurIPS'23-style runbook
+  (average recall over search steps).
 
 **Ground truth.** `exact_search` scans all of `vectors.bin` per query: at
 ~3 GB/s, about 13 s per query for 38 GB (estimate), so 200 queries ≈ 45 min
@@ -254,24 +354,33 @@ flight (50k, 8 MiB cache, 16 threads: pool peak 14–15 MiB).
 
 ## Open items (not started, in suggested order)
 
-1. **Binary dataset reader**: stream `.fbin` / `.u8bin` / `.i8bin` (header
+1. **Search an existing index** (`riskann-bench search --index DIR`, and a
+   way to keep the built collection): the format is identical on every
+   backend, so one build can serve all five search runs. Cuts build writes
+   (SSD wear, disk time) by 5× for search comparisons.
+2. **Binary dataset reader**: stream `.fbin` / `.u8bin` / `.i8bin` (header
    `u32 n, u32 dim`, then row-major data) and `.fvecs` / `.bvecs` into
    ingestion as `SourceItem`s, converting to f32, with a first-N limit; and
    `riskann-bench run --base FILE --queries FILE [--gt FILE]` using the
    published ground truth (big-ann format: `u32 n, u32 k`, n×k `u32` ids,
-   then n×k `f32` distances). Verify the formats on a real file first.
-2. **Bounded per-vector engine memory** (124 B per vector, see above):
+   then n×k `f32` squared distances), with tie-aware recall. Formats are
+   verified (see above); the reader must take N (headers give the full 1B).
+3. **Standard metrics** listed above: batch QPS best-of-N at all threads,
+   p99.9, QPS/latency at recall 0.9/0.95.
+4. **Bounded per-vector engine memory** (124 B per vector, see above):
    e.g. implicit dense ids (external id = index) for numeric
    datasets, or an on-disk id map.
-3. **Parallelise entry-point selection** (`select_entry_points` scans all
+5. **Parallelise entry-point selection** (`select_entry_points` scans all
    vectors once per entry point, single-threaded); now the largest serial part
    of a bulk build, and a blocker at 100M (see above). Consider sampling.
-4. **Partitioned build** (build memory-sized partitions and merge) for data far
+6. **Partitioned build** (build memory-sized partitions and merge) for data far
    larger than the cache, where random page reads dominate even in parallel.
-5. **Beam width W > 1** (expand several frontier nodes per step, as in
+7. **Beam width W > 1** (expand several frontier nodes per step, as in
    DiskANN) to enlarge I/O batches within one search. Changes results; needs
    the recall check above.
-6. **Rest of the memory breakdown in `riskann-bench`**: the bench now writes
+8. **CPU pinning decision**: measure run-to-run variance pinned vs unpinned
+   (same config, 3 runs each) before adopting it; see "Bench environment".
+9. **Rest of the memory breakdown in `riskann-bench`**: the bench now writes
    `resident_bytes_at_end` and `buffer_bytes_at_end` per phase; still
    missing are an id-map estimate and a console line with peak RSS in MiB,
    so the accounting table above comes from every run.

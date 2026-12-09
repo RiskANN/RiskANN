@@ -15,7 +15,7 @@
 > - Results measured so far are in §16.7 and in `AGENTS.md` (backend baseline). The Phase-I target of 95 % Recall@K is a goal, **not a claim**.
 > - Plan, invariants and open items for the storage work: [`AGENTS.md`](AGENTS.md).
 
-Related documents: [`AGENTS.md`](AGENTS.md) (storage plan, invariants, measurements) · [`CHANGELOG.md`](CHANGELOG.md) (what changed and why) · [`docs/DESIGN.md`](docs/DESIGN.md) (design decisions and invariants).
+Related documents: [`AGENTS.md`](AGENTS.md) (storage plan, invariants, measurements) · [`docs/BENCHMARK_STANDARDS.md`](docs/BENCHMARK_STANDARDS.md) (standard metrics and public datasets) · [`CHANGELOG.md`](CHANGELOG.md) (what changed and why) · [`docs/DESIGN.md`](docs/DESIGN.md) (design decisions and invariants).
 
 ---
 
@@ -268,7 +268,10 @@ RiskANN/
 ├── CHANGELOG.md               change log, audit findings, Phase-III verification record
 ├── LICENSE                    MIT
 ├── bench_results/             recorded benchmark output (CSV + JSON per run)
+├── scripts/
+│   └── hw-ryzen7435hs-micron512/bench-env.sh   measurement environment for the maintainer's laptop
 ├── docs/
+│   ├── BENCHMARK_STANDARDS.md standard metrics, public datasets, URLs
 │   ├── DESIGN.md              design decisions and invariants
 │   └── README.md              pointer to this file
 └── crates/
@@ -602,6 +605,8 @@ cargo run --release -p engine --bin riskann-bench -- suite --profile full       
 | `--build-threads` | 0 (one per core) | Bulk-build threads; `1` = sequential build (§5.3). Recorded as `build_threads` / `build_algorithm` |
 
 `suite` accepts `--cache-mb`, `--uring-queue-depth`, `--cold-ef` and `--build-threads` too. The backend is the one `riskann-bench` was compiled with (§13.1); put `--work-dir` on the disk you want to measure, not on a `tmpfs`.
+
+**Measurement environment.** On the maintainer's laptop, wrap every run in `scripts/hw-ryzen7435hs-micron512/bench-env.sh` (`setup` before testing, `run -- riskann-bench …` per run, `teardown` afterwards): it enforces the 16 GiB memory budget with a cgroup, turns off btrfs compression for the work directory, and records cgroup peak memory and the device's I/O including traffic from other programs. Details and the reasons in `AGENTS.md` ("Bench environment"); other machines should copy the script and adjust it. What standard benchmarks report, and which public datasets fit: `docs/BENCHMARK_STANDARDS.md`.
 
 ### 16.3 `suite` profiles
 

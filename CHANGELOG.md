@@ -6,6 +6,12 @@ All notable changes to RiskANN are recorded here. The format follows [Keep a Cha
 
 The storage work (backends, page cache, parallel build, I/O accounting) is recorded step by step, with measurements, in `AGENTS.md` ("Status of the plan").
 
+### Added: measurement environment and benchmark research
+
+- `scripts/hw-ryzen7435hs-micron512/bench-env.sh` (maintainer's laptop only): a cgroup v2 memory budget (16 GiB, swap off) without systemd or root, btrfs compression off for the work directory, and per-run records of cgroup peak memory, own vs whole-device disk I/O (foreign traffic), CPU time and CPU policy.
+- `docs/BENCHMARK_STANDARDS.md`: what big-ann-benchmarks, DiskANN and later papers report, file formats, and verified dataset URLs and sizes.
+- Found: btrfs `compress=zstd:4` compresses buffered/mmap writes but not `O_DIRECT` ones, which skews backend comparisons (the earlier baseline ran that way).
+
 ### Removed: everything that is not the benchmark
 
 RiskANN now exists to benchmark storage backends, so the service layer was removed (it remains in the git history; the last revision with it is `a75f940` on `main`):
