@@ -210,7 +210,11 @@ With α = 1 only strictly "uncovered" candidates survive. With α > 1 (e.g. 1.2)
 **Bulk build (empty collection):**
 1. Store all vectors.
 2. Choose the entry points: the medoid (the stored vector nearest the centroid), then further vectors by farthest-point sampling, up to `min(64, ⌈√n⌉)` (§5.6).
-3. Insert (link) every other vector in id order using the steps above.
+3. Link every other vector, in id order, with the steps above — in parallel batches by default:
+   - **Batch-parallel** (`build_threads` ≠ 1; default: one thread per core, `RISKANN_BUILD_THREADS`). Batches grow 1, 2, 4, … up to 2 % of the vectors. For each batch: (a) every member runs steps 1–3 on the graph as it was before the batch, in parallel; (b) the forward lists are written; (c) the new reverse edges are grouped by target, and each target adds all of them at once and is re-pruned once if it exceeds `r`. No step depends on thread timing, so **the graph is identical for every thread count**. Members of one batch only meet through reverse edges.
+   - **Sequential** (`build_threads = 1`): one vector at a time; each insertion sees all earlier ones. This is the original algorithm; its graphs differ from the batch-parallel ones.
+
+   Recall of the two is comparable (measured with `riskann-bench --build-threads`: e.g. 50 000 × 128 clustered L2, Recall@10 at `ef_search` 64 was 0.9645 sequential and 0.9640 parallel; build 100 s vs 5.3 s on 16 threads). Incremental ingestion and upserts are always sequential.
 
 ### 5.4 Searching the graph (beam search)
 
@@ -472,6 +476,7 @@ When the page cannot reach a RiskANN server, for example when opened as a standa
 | `RISKANN_SLOW_QUERY_MS` | `250` | Searches whose engine time is ≥ this many ms are logged at `warn`. `0` disables. |
 | `RISKANN_LOG_FORMAT` | `text` | `text` (human-readable) or `json` (one object per line). |
 | `RUST_LOG` | `info` | Log filter (§12.3). |
+| `RISKANN_BUILD_THREADS` | `0` | Threads for bulk graph builds: `0` = one per core, `1` = the original sequential build (§5.3). |
 | `RISKANN_CACHE_MB` | `256` | Page-cache budget per collection for the file backends (§22.1). Ignored by `mmap`. |
 | `RISKANN_CACHE_PAGE_BYTES` | `4096` | Cache page size (power of two, 512 B – 1 MiB; raised to the file's `O_DIRECT` alignment). |
 | `RISKANN_URING_QUEUE_DEPTH` | `8` | io_uring ring size / maximum reads in flight (`io-uring` backend only). |
@@ -645,8 +650,8 @@ The **target** is the Rust module that emits the event; `server` is the binary's
 | `bulk build: vectors loaded, linking graph` | info | `engine::collection` | `collection, vectors, rejected` |
 | `bulk build: entry points selected` | info | `engine::collection` | `collection, entry_point, entry_points, nodes` |
 | `entry points refreshed` (end of incremental ingestion) | info | `engine::collection` | `collection, entry_points` |
-| `bulk build: linking` (every max(10 %, 50 000) nodes) | info | `engine::collection` | `collection, linked, total, percent, elapsed_secs` |
-| `bulk build: graph linked` | info | `engine::collection` | `collection, nodes, elapsed_secs` |
+| `bulk build: linking` (every max(10 %, 50 000) nodes) | info | `engine::collection` | `collection, linked, total, percent, elapsed_secs` (+ `batch` when parallel) |
+| `bulk build: graph linked` / `bulk build: graph linked (batch-parallel)` | info | `engine::collection` | `collection, nodes, elapsed_secs` (+ `threads`) |
 | `incremental ingestion progress` (every 10 000 records) | info | `engine::collection` | `collection, applied, rejected, current_line` |
 | `ingestion checkpoint persisted` | debug | `engine::collection` | `collection, vectors` |
 | `ingestion finished` | info | `engine::collection` | `collection, mode, success, records_read, inserted, updated, rejected, elapsed_secs, records_per_sec` |
@@ -1111,6 +1116,7 @@ The three file backends share one record layer over a write-back page cache (`cr
 - **Bounded.** At most `RISKANN_CACHE_MB` per collection, CLOCK eviction with cold insertion (a single scan does not flush pages used twice).
 - **Durability unchanged.** Writes reach the files on `flush` (the engine flushes before every metadata write), on eviction, and when the collection is closed.
 - **Batched reads.** Searches announce each batch of nodes they are about to score; missing pages are read in one submission (concurrently with io_uring).
+- **Concurrency.** Pages are updated under per-shard locks, but no disk I/O happens while a lock is held: misses load pages unlocked, and an evicted dirty page is written back by the evicting thread after it releases the lock (other threads wait for that page). io_uring uses a pool of rings per file (one per core). This is what lets the parallel build (§5.3) keep many reads in flight.
 - **Datasets larger than RAM** need a backend with `direct-io`, so that memory use is set by `RISKANN_CACHE_MB` rather than by the kernel page cache. Measure with `riskann-bench --cache-mb` (§25).
 
 **Legacy format 0** (Phase-II collections: `id_map` in metadata, no `format_version`) is read transparently.
@@ -1271,8 +1277,9 @@ cargo run --release -p engine --bin riskann-bench -- gen-jsonl --n 1000 --dim 3 
 | `--cache-mb` | `RISKANN_CACHE_MB` or 256 | Storage page-cache budget (file backends) |
 | `--uring-queue-depth` | `RISKANN_URING_QUEUE_DEPTH` or 8 | io_uring queue depth and batch size |
 | `--cold-ef` | `max(k, 64)` | `ef_search` of the cold-cache pass after reopening |
+| `--build-threads` | 0 (one per core) | Bulk-build threads; `1` = sequential build (§5.3). Recorded as `build_threads` / `build_algorithm` |
 
-`suite` accepts `--cache-mb`, `--uring-queue-depth` and `--cold-ef` too. The backend is the one `riskann-bench` was compiled with (§22.1); put `--work-dir` on the disk you want to measure, not on a `tmpfs`.
+`suite` accepts `--cache-mb`, `--uring-queue-depth`, `--cold-ef` and `--build-threads` too. The backend is the one `riskann-bench` was compiled with (§22.1); put `--work-dir` on the disk you want to measure, not on a `tmpfs`.
 
 ### 25.3 `suite` profiles
 
@@ -1320,7 +1327,7 @@ Build, exact baseline, every measured `ef_search` pass, reload and the cold pass
 
 **`bench_results/summary.csv`**: one row per (configuration, `ef_search`), appended across runs. Columns:
 
-`label, backend, fs_type, cache_mib, n, dim, metric, distribution, r, alpha, l_build, build_mode, k, ef_search, queries, threads, build_secs, build_cpu_util, build_dev_read_mib, build_dev_write_mib, build_page_reads_per_insert, build_hit_ratio, build_io_wait_frac, recall_at_k, p50_us, p95_us, p99_us, mean_us, qps_single, qps_concurrent, avg_visited, avg_distance_computations, search_dev_read_kib_per_query, search_page_reads_per_query, search_hit_ratio, cold_ef, cold_p50_us, cold_p99_us, cold_dev_read_kib_per_query, cold_page_reads_per_query, cold_hit_ratio, exact_p50_us, exact_qps, exact_dev_read_kib_per_query, disk_bytes, reload_ms, peak_rss_kb, build_profile, cpu_model`
+`label, backend, fs_type, cache_mib, n, dim, metric, distribution, r, alpha, l_build, build_mode, k, ef_search, queries, threads, build_threads, build_secs, build_cpu_util, build_dev_read_mib, build_dev_write_mib, build_page_reads_per_insert, build_hit_ratio, build_io_wait_frac, recall_at_k, p50_us, p95_us, p99_us, mean_us, qps_single, qps_concurrent, avg_visited, avg_distance_computations, search_dev_read_kib_per_query, search_page_reads_per_query, search_hit_ratio, cold_ef, cold_p50_us, cold_p99_us, cold_dev_read_kib_per_query, cold_page_reads_per_query, cold_hit_ratio, exact_p50_us, exact_qps, exact_dev_read_kib_per_query, disk_bytes, reload_ms, peak_rss_kb, build_profile, cpu_model`
 
 A run refuses to start if an existing `summary.csv` has a different column layout (for example one written by an older version); move it away or choose another `--out`.
 

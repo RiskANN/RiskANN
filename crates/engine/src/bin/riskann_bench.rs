@@ -59,9 +59,9 @@ usage:
                     [--seed 42] [--queries 200] [--k 10] [--ef 16,32,64,128,256] [--r 32] [--alpha 1.2]
                     [--l-build 64] [--entry-points 64] [--build-mode bulk|incremental] [--threads 1] [--warmup 1]
                     [--out bench_results] [--work-dir DIR] [--label NAME]
-                    [--cache-mb MiB] [--uring-queue-depth N] [--cold-ef 64]
+                    [--cache-mb MiB] [--uring-queue-depth N] [--cold-ef 64] [--build-threads 0]
   riskann-bench suite [--profile quick|standard|full] [--out bench_results] [--threads 1]
-                      [--cache-mb MiB] [--uring-queue-depth N] [--cold-ef 64]
+                      [--cache-mb MiB] [--uring-queue-depth N] [--cold-ef 64] [--build-threads 0]
   riskann-bench gen-jsonl --n N --dim D --out FILE [--seed 42] [--distribution clustered] [--id-prefix v]";
 
 struct Args {
@@ -137,6 +137,8 @@ struct RunConfig {
     uring_queue_depth: Option<usize>,
     /// `ef_search` of the cold-cache pass after reopening.
     cold_ef: usize,
+    /// Bulk-build threads (resolved: 0 on the command line = all cores).
+    build_threads: usize,
 }
 
 const RUN_KEYS: &[&str] = &[
@@ -161,6 +163,7 @@ const RUN_KEYS: &[&str] = &[
     "cache-mb",
     "uring-queue-depth",
     "cold-ef",
+    "build-threads",
 ];
 
 impl RunConfig {
@@ -227,6 +230,7 @@ impl RunConfig {
                 .transpose()
                 .map_err(|_| "--uring-queue-depth must be an integer")?,
             cold_ef: 0,
+            build_threads: engine::collection::resolve_build_threads(a.get("build-threads", 0usize)?),
         };
         let mut cfg = cfg;
         cfg.cold_ef = a.get("cold-ef", cfg.k.max(64))?;
@@ -400,13 +404,13 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         collection.upsert("v0", &data.base[0])?;
         collection.ingest(
             records_source(records(&data.base[1..], 1)),
-            &IngestOptions::default(),
+            &IngestOptions { build_threads: cfg.build_threads, ..IngestOptions::default() },
             &IngestProgress::default(),
         )
     } else {
         collection.ingest(
             records_source(records(&data.base, 0)),
-            &IngestOptions::default(),
+            &IngestOptions { build_threads: cfg.build_threads, ..IngestOptions::default() },
             &IngestProgress::default(),
         )
     };
@@ -577,6 +581,8 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         "k": cfg.k,
         "warmup_passes": cfg.warmup,
         "threads": cfg.threads,
+        "build_threads": cfg.build_threads,
+        "build_algorithm": if cfg.incremental { "incremental (sequential)" } else if cfg.build_threads > 1 { "batch-parallel" } else { "sequential" },
         "build_secs": build_secs,
         "avg_out_degree": avg_degree,
         "exact_baseline": {"latency_us": {"p50": exact.p50, "p95": exact.p95, "p99": exact.p99, "mean": exact.mean}, "qps_single_thread": exact.qps},
@@ -680,7 +686,7 @@ struct RunReport<'a> {
 }
 
 const CSV_HEADER: &str = "label,backend,fs_type,cache_mib,n,dim,metric,distribution,r,alpha,l_build,build_mode,k,\
-ef_search,queries,threads,build_secs,build_cpu_util,build_dev_read_mib,build_dev_write_mib,\
+ef_search,queries,threads,build_threads,build_secs,build_cpu_util,build_dev_read_mib,build_dev_write_mib,\
 build_page_reads_per_insert,build_hit_ratio,build_io_wait_frac,recall_at_k,p50_us,p95_us,p99_us,mean_us,\
 qps_single,qps_concurrent,avg_visited,avg_distance_computations,search_dev_read_kib_per_query,\
 search_page_reads_per_query,search_hit_ratio,cold_ef,cold_p50_us,cold_p99_us,cold_dev_read_kib_per_query,\
@@ -738,6 +744,7 @@ fn append_csv(cfg: &RunConfig, machine: &Value, r: &RunReport) -> Result<(), Box
             row.ef.to_string(),
             cfg.queries.to_string(),
             cfg.threads.to_string(),
+            cfg.build_threads.to_string(),
             format!("{:.4}", r.build_secs),
             opt(b.cpu_util(), 3),
             mib(b.io.map(|i| i.read_bytes)),
@@ -781,7 +788,7 @@ fn append_csv(cfg: &RunConfig, machine: &Value, r: &RunReport) -> Result<(), Box
 fn print_table(cfg: &RunConfig, r: &RunReport) {
     println!();
     println!(
-        "### {} — n={} dim={} metric={} data={} r={} alpha={} l_build={} entry_points={} k={} queries={} backend={}",
+        "### {} — n={} dim={} metric={} data={} r={} alpha={} l_build={} entry_points={} k={} queries={} backend={} build_threads={}",
         cfg.label,
         cfg.n,
         cfg.dim,
@@ -794,6 +801,7 @@ fn print_table(cfg: &RunConfig, r: &RunReport) {
         cfg.k,
         cfg.queries,
         engine::collection::STORAGE_BACKEND,
+        cfg.build_threads,
     );
     println!(
         "build {:.2}s | disk {:.1} MiB | reload {:.1} ms (results identical: {}) | exact baseline p50 {:.1} us, {:.0} QPS",
@@ -842,7 +850,7 @@ fn print_table(cfg: &RunConfig, r: &RunReport) {
 }
 
 fn suite(a: &Args, machine: &Value) -> Result<(), BoxError> {
-    a.check_known(&["profile", "out", "threads", "work-dir", "cache-mb", "uring-queue-depth", "cold-ef"])?;
+    a.check_known(&["profile", "out", "threads", "work-dir", "cache-mb", "uring-queue-depth", "cold-ef", "build-threads"])?;
     let profile = a.get_str("profile", "quick");
     // (n, dim, metric, r)
     let mut plan: Vec<(usize, usize, &str, usize)> = vec![
@@ -872,7 +880,7 @@ fn suite(a: &Args, machine: &Value) -> Result<(), BoxError> {
         values.insert("r".into(), r.to_string());
         values.insert("ef".into(), efs.into());
         values.insert("queries".into(), "200".into());
-        for key in ["out", "threads", "work-dir", "cache-mb", "uring-queue-depth", "cold-ef"] {
+        for key in ["out", "threads", "work-dir", "cache-mb", "uring-queue-depth", "cold-ef", "build-threads"] {
             if let Some(v) = a.values.get(key) {
                 values.insert(key.into(), v.clone());
             }

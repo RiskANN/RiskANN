@@ -20,6 +20,8 @@ pub struct ServerConfig {
     pub max_body_bytes: usize,
     /// Slow-query log threshold in milliseconds; `0` disables it.
     pub slow_query_ms: u64,
+    /// Threads for bulk graph builds (`0` = one per core, `1` = sequential).
+    pub build_threads: usize,
 }
 
 impl ServerConfig {
@@ -32,11 +34,13 @@ impl ServerConfig {
             ingest_root: None,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             slow_query_ms: DEFAULT_SLOW_QUERY_MS,
+            build_threads: 0,
         }
     }
 
     /// Reads `HOST`, `PORT`, `DATA_LOC`, `RISKANN_INGEST_DIR`,
-    /// `RISKANN_MAX_BODY_BYTES` and `RISKANN_SLOW_QUERY_MS`.
+    /// `RISKANN_MAX_BODY_BYTES`, `RISKANN_SLOW_QUERY_MS` and
+    /// `RISKANN_BUILD_THREADS`.
     pub fn from_env() -> Result<Self, String> {
         let mut cfg =
             Self::for_data_dir(std::env::var("DATA_LOC").unwrap_or_else(|_| "/tmp/db_data".into()));
@@ -62,6 +66,11 @@ impl ServerConfig {
         if let Ok(ms) = std::env::var("RISKANN_SLOW_QUERY_MS") {
             cfg.slow_query_ms = ms.parse().map_err(|_| {
                 format!("RISKANN_SLOW_QUERY_MS must be a non-negative integer, got '{ms}'")
+            })?;
+        }
+        if let Ok(t) = std::env::var("RISKANN_BUILD_THREADS") {
+            cfg.build_threads = t.parse().map_err(|_| {
+                format!("RISKANN_BUILD_THREADS must be a non-negative integer, got '{t}'")
             })?;
         }
         Ok(cfg)

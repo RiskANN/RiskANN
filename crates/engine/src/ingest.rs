@@ -51,6 +51,12 @@ pub struct IngestOptions {
     pub on_error: OnError,
     /// Incremental mode persists metadata every `checkpoint_every` records.
     pub checkpoint_every: usize,
+    /// Threads for linking the graph in an initial bulk build. `0` (the
+    /// default) uses one per available core; `1` keeps the original
+    /// sequential insertion. Any value above 1 uses the batch-parallel build,
+    /// whose graph is identical for every thread count (but differs from the
+    /// sequential one). Incremental ingestion is always sequential.
+    pub build_threads: usize,
 }
 
 impl Default for IngestOptions {
@@ -58,6 +64,7 @@ impl Default for IngestOptions {
         Self {
             on_error: OnError::FailFast,
             checkpoint_every: DEFAULT_CHECKPOINT_EVERY,
+            build_threads: 0,
         }
     }
 }

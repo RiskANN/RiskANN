@@ -99,6 +99,78 @@ pub const FORMAT_VERSION: u32 = 1;
 /// Bulk-build progress is logged every this many records / linked nodes
 /// (or every 10 % of the nodes when linking, whichever is larger).
 const BULK_PROGRESS_EVERY: u64 = 50_000;
+/// Largest batch of the parallel bulk build, as a fraction of the nodes.
+const MAX_BATCH_FRACTION: f64 = 0.02;
+
+/// Number of build threads for `requested` (0 = one per available core).
+pub fn resolve_build_threads(requested: usize) -> usize {
+    if requested == 0 {
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    } else {
+        requested
+    }
+}
+
+/// Applies `f` to every item on up to `threads` scoped threads (each with
+/// its own state from `init`) and returns the results in item order. Work is
+/// handed out in small chunks; after the first error the remaining items are
+/// skipped and that error is returned.
+fn parallel_map<T, S, R>(
+    items: &[T],
+    threads: usize,
+    init: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, &T) -> Result<R, EngineError> + Sync,
+) -> Result<Vec<R>, EngineError>
+where
+    T: Sync,
+    R: Send,
+{
+    let workers = threads.min(items.len()).max(1);
+    if workers == 1 {
+        let mut state = init();
+        return items.iter().map(|item| f(&mut state, item)).collect();
+    }
+    let chunk = (items.len() / (workers * 8)).max(1);
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let per_worker: Vec<Result<Vec<(usize, R)>, EngineError>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut state = init();
+                    let mut out = Vec::new();
+                    while !failed.load(Ordering::Relaxed) {
+                        let begin = next.fetch_add(chunk, Ordering::Relaxed);
+                        if begin >= items.len() {
+                            break;
+                        }
+                        for (i, item) in items.iter().enumerate().skip(begin).take(chunk) {
+                            match f(&mut state, item) {
+                                Ok(r) => out.push((i, r)),
+                                Err(e) => {
+                                    failed.store(true, Ordering::Relaxed);
+                                    return Err(e);
+                                }
+                            }
+                        }
+                    }
+                    Ok(out)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err(EngineError::Internal("graph build thread panicked".into()))))
+            .collect()
+    });
+    let mut slots: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
+    for result in per_worker {
+        for (i, r) in result? {
+            slots[i] = Some(r);
+        }
+    }
+    Ok(slots.into_iter().map(|r| r.expect("every item was processed")).collect())
+}
 /// Incremental ingestion progress is logged every this many records.
 const INCREMENTAL_PROGRESS_EVERY: u64 = 10_000;
 
@@ -1240,75 +1312,97 @@ impl Collection {
         if state.entry_points.is_empty() {
             return Ok(());
         }
+        let forward = self.forward_edges(&state.store, &state.entry_points, state.len() as usize, id, vector, scratch)?;
+        state.store.write_edges(id, &forward)?;
+        state.store.prefetch_edges(&forward)?;
+        let mut missing = Vec::new();
+        for &nb in &forward {
+            if let Some(list) = self.merge_reverse(&state.store, nb, &[id], scratch, &mut missing)? {
+                state.store.write_edges(nb, &list)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Steps 1-2 of [`Collection::link_node`]: beam search from the entry
+    /// points with `L = l_build` over ids `0..num_nodes`, then RobustPrune
+    /// over (expanded ∪ final beam). Reads only; resets `scratch`.
+    fn forward_edges(
+        &self,
+        store: &EngineStore,
+        entry_points: &[u32],
+        num_nodes: usize,
+        id: u32,
+        vector: &[f32],
+        scratch: &mut VectorScratch,
+    ) -> Result<Vec<u32>, EngineError> {
         let metric = self.config.metric;
-        let r = self.config.r;
-        let alpha = self.config.alpha;
-        let num_nodes = state.len() as usize;
         // Every vector this insertion touches is read from storage at most
         // once: pruning compares each candidate with every selected node, and
         // re-reading both vectors per pair dominated storage traffic.
         scratch.reset(self.config.dim);
         scratch.insert(id, vector);
-
-        let forward: Vec<u32> = {
-            let store = &state.store;
-            let cfg = BeamSearchConfig {
-                ef: self.config.effective_l_build(),
-                num_nodes,
-                collect_expanded: true,
-            };
-            let out = beam_search_with_prefetch(
-                &state.entry_points,
-                &cfg,
-                |n| {
-                    let v = scratch.load(store, n).map_err(|e| access_err(n, e))?;
-                    Ok(metric.calculate(scratch.at(v), vector))
-                },
-                |n, buf| store.read_edges_into(n, buf).map_err(|e| access_err(n, e)),
-                |ids| store.prefetch_vectors(ids).map_err(|e| prefetch_err(ids, e)),
-            )?;
-            let mut pool = out.expanded;
-            pool.extend_from_slice(&out.results);
-            robust_prune(id, &pool, r, alpha, |a, b| scratch.pair_dist(store, metric, a, b))?
+        let cfg = BeamSearchConfig {
+            ef: self.config.effective_l_build(),
+            num_nodes,
+            collect_expanded: true,
         };
-        state.store.write_edges(id, &forward)?;
-        state.store.prefetch_edges(&forward)?;
+        let out = beam_search_with_prefetch(
+            entry_points,
+            &cfg,
+            |n| {
+                let v = scratch.load(store, n).map_err(|e| access_err(n, e))?;
+                Ok(metric.calculate(scratch.at(v), vector))
+            },
+            |n, buf| store.read_edges_into(n, buf).map_err(|e| access_err(n, e)),
+            |ids| store.prefetch_vectors(ids).map_err(|e| prefetch_err(ids, e)),
+        )?;
+        let mut pool = out.expanded;
+        pool.extend_from_slice(&out.results);
+        Ok(robust_prune(id, &pool, self.config.r, self.config.alpha, |a, b| {
+            scratch.pair_dist(store, metric, a, b)
+        })?)
+    }
 
-        let mut missing: Vec<u32> = Vec::new();
-        for &nb in &forward {
-            let updated: Option<Vec<u32>> = {
-                let store = &state.store;
-                let mut edges = store.read_edges(nb)?;
-                if edges.contains(&id) {
-                    None
-                } else {
-                    edges.push(id);
-                    if edges.len() <= r {
-                        Some(edges)
-                    } else {
-                        missing.clear();
-                        missing.extend(std::iter::once(nb).chain(edges.iter().copied()).filter(|e| !scratch.contains(*e)));
-                        store.prefetch_vectors(&missing)?;
-                        let base = scratch.load(store, nb)?;
-                        let mut pool = Vec::with_capacity(edges.len());
-                        for &e in &edges {
-                            let ev = scratch.load(store, e)?;
-                            pool.push(Candidate::new(
-                                e,
-                                metric.calculate(scratch.at(base), scratch.at(ev)),
-                            ));
-                        }
-                        Some(robust_prune(nb, &pool, r, alpha, |a, b| {
-                            scratch.pair_dist(store, metric, a, b)
-                        })?)
-                    }
-                }
-            };
-            if let Some(list) = updated {
-                state.store.write_edges(nb, &list)?;
+    /// Step 4 of [`Collection::link_node`] for one neighbour: adds the
+    /// reverse edges `target -> s` for every `s` in `sources` (in order) that
+    /// `target` does not already have, re-pruning `target` if its degree
+    /// would exceed `r`. Returns the new list, or `None` if nothing changed.
+    /// Reads only `target`'s adjacency list (and vectors).
+    fn merge_reverse(
+        &self,
+        store: &EngineStore,
+        target: u32,
+        sources: &[u32],
+        scratch: &mut VectorScratch,
+        missing: &mut Vec<u32>,
+    ) -> Result<Option<Vec<u32>>, EngineError> {
+        let (metric, r) = (self.config.metric, self.config.r);
+        let mut edges = store.read_edges(target)?;
+        let before = edges.len();
+        for &s in sources {
+            if s != target && !edges.contains(&s) {
+                edges.push(s);
             }
         }
-        Ok(())
+        if edges.len() == before {
+            return Ok(None);
+        }
+        if edges.len() <= r {
+            return Ok(Some(edges));
+        }
+        missing.clear();
+        missing.extend(std::iter::once(target).chain(edges.iter().copied()).filter(|e| !scratch.contains(*e)));
+        store.prefetch_vectors(missing)?;
+        let base = scratch.load(store, target)?;
+        let mut pool = Vec::with_capacity(edges.len());
+        for &e in &edges {
+            let ev = scratch.load(store, e)?;
+            pool.push(Candidate::new(e, metric.calculate(scratch.at(base), scratch.at(ev))));
+        }
+        Ok(Some(robust_prune(target, &pool, r, self.config.alpha, |a, b| {
+            scratch.pair_dist(store, metric, a, b)
+        })?))
     }
 
     /// Entry point for a bulk build: the live vector nearest (by the
@@ -1435,7 +1529,8 @@ impl Collection {
         );
         summary.mode = mode;
         if mode == IngestMode::InitialBuild {
-            self.initial_build(&mut state, source, options.on_error, progress, &mut summary);
+            let threads = resolve_build_threads(options.build_threads);
+            self.initial_build(&mut state, source, options.on_error, threads, progress, &mut summary);
         } else {
             drop(state);
             self.incremental_ingest(
@@ -1522,6 +1617,7 @@ impl Collection {
         state: &mut IndexState,
         source: I,
         on_error: OnError,
+        threads: usize,
         progress: &IngestProgress,
         summary: &mut IngestSummary,
     ) where
@@ -1594,7 +1690,7 @@ impl Collection {
             "bulk build: vectors loaded, linking graph"
         );
         let linked = if state.len() > 0 {
-            self.link_all(state, progress)
+            self.link_all(state, progress, threads)
         } else {
             Ok(())
         };
@@ -1619,10 +1715,115 @@ impl Collection {
         }
     }
 
+    /// Batch-parallel linking of `order` (every non-entry id, ascending).
+    ///
+    /// Batches grow 1, 2, 4, … up to [`MAX_BATCH_FRACTION`] of the nodes
+    /// (prefix doubling, as in ParlayANN). Each batch runs three phases, each
+    /// spread over `threads` threads:
+    /// 1. **search**: forward edges of every batch node, by beam search and
+    ///    RobustPrune on the graph as it was before the batch (read-only);
+    /// 2. **forward**: each batch node's list is written (one writer each);
+    /// 3. **reverse**: the new reverse edges are grouped by target; each
+    ///    target merges all of its new in-edges at once and is re-pruned
+    ///    once if it overflows (one thread per target).
+    ///
+    /// No phase depends on thread scheduling, so the graph is identical for
+    /// any thread count. It differs from the sequential build, where every
+    /// insertion sees all earlier ones: nodes of one batch only meet through
+    /// reverse edges.
+    fn link_batched(
+        &self,
+        state: &mut IndexState,
+        order: &[u32],
+        progress: &IngestProgress,
+        threads: usize,
+    ) -> Result<(), EngineError> {
+        let num_nodes = state.len() as usize;
+        let max_batch = ((num_nodes as f64 * MAX_BATCH_FRACTION).ceil() as usize).max(1);
+        let report_every = (num_nodes / 10).max(BULK_PROGRESS_EVERY as usize);
+        let mut next_report = report_every;
+        let started = Instant::now();
+        let store = &state.store;
+        let entry_points = state.entry_points.as_slice();
+        let dim = self.config.dim;
+        let (mut start, mut size) = (0usize, 1usize);
+        while start < order.len() {
+            if self.is_deleted() {
+                return Err(EngineError::Cancelled("collection was deleted during ingestion".into()));
+            }
+            let batch = &order[start..(start + size).min(order.len())];
+
+            // 1. search (reads only)
+            let forward: Vec<Vec<u32>> = parallel_map(batch, threads, VectorScratch::new, |scratch, &id| {
+                let vector = store.read_vector_cow(id)?.into_owned();
+                self.forward_edges(store, entry_points, num_nodes, id, &vector, scratch)
+            })?;
+
+            // 2. forward lists
+            let items: Vec<(u32, &[u32])> = batch.iter().copied().zip(forward.iter().map(Vec::as_slice)).collect();
+            parallel_map(&items, threads, || (), |_, &(id, list)| {
+                // SAFETY: batch ids are distinct, so each list is written by
+                // exactly one call, and nothing reads adjacency lists in this
+                // phase.
+                unsafe { StorageBackend::write_edges_shared(store, id, list) }.map_err(EngineError::from)
+            })?;
+
+            // 3. reverse edges, grouped by target (sources ascending)
+            let mut pairs: Vec<(u32, u32)> = items
+                .iter()
+                .flat_map(|&(src, list)| list.iter().map(move |&target| (target, src)))
+                .collect();
+            pairs.sort_unstable();
+            let mut groups: Vec<(u32, std::ops::Range<usize>)> = Vec::new();
+            for (i, &(target, _)) in pairs.iter().enumerate() {
+                match groups.last_mut() {
+                    Some((t, range)) if *t == target => range.end = i + 1,
+                    _ => groups.push((target, i..i + 1)),
+                }
+            }
+            let pairs = &pairs;
+            parallel_map(
+                &groups,
+                threads,
+                || (VectorScratch::new(), Vec::new(), Vec::new()),
+                |(scratch, missing, sources), (target, range)| {
+                    sources.clear();
+                    sources.extend(pairs[range.clone()].iter().map(|&(_, src)| src));
+                    scratch.reset(dim);
+                    if let Some(list) = self.merge_reverse(store, *target, sources, scratch, missing)? {
+                        // SAFETY: each target is in exactly one group, and this
+                        // call is the only one reading or writing its list
+                        // (merge_reverse reads `target`'s list and vectors only).
+                        unsafe { StorageBackend::write_edges_shared(store, *target, &list) }?;
+                    }
+                    Ok(())
+                },
+            )?;
+
+            start += batch.len();
+            size = (size * 2).min(max_batch);
+            let linked = progress.nodes_linked.fetch_add(batch.len() as u64, Ordering::Relaxed) + batch.len() as u64;
+            if start >= next_report {
+                next_report += report_every;
+                tracing::info!(
+                    collection = %self.name,
+                    linked,
+                    total = num_nodes,
+                    batch = batch.len(),
+                    percent = linked as f64 * 100.0 / num_nodes as f64,
+                    elapsed_secs = started.elapsed().as_secs_f64(),
+                    "bulk build: linking"
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn link_all(
         &self,
         state: &mut IndexState,
         progress: &IngestProgress,
+        threads: usize,
     ) -> Result<(), EngineError> {
         let n = state.len();
         let entries = self.select_entry_points(state)?;
@@ -1645,6 +1846,21 @@ impl Collection {
             "bulk build: entry points selected"
         );
         state.entry_points = entries;
+        if threads > 1 && state.store.supports_shared_edge_writes() {
+            let order: Vec<u32> = (0..n).filter(|&id| !is_entry[id as usize]).collect();
+            self.link_batched(state, &order, progress, threads)?;
+            tracing::info!(
+                collection = %self.name,
+                nodes = n,
+                threads,
+                elapsed_secs = started.elapsed().as_secs_f64(),
+                "bulk build: graph linked (batch-parallel)"
+            );
+            return Ok(());
+        }
+        if threads > 1 {
+            tracing::warn!(collection = %self.name, "storage backend cannot write in parallel; linking sequentially");
+        }
         let mut buf = vec![0.0f32; self.config.dim];
         let mut scratch = VectorScratch::new();
         for id in 0..n {

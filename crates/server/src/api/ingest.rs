@@ -42,8 +42,9 @@ pub(crate) fn spawn_ingest(
     state: &Arc<AppState>,
     collection: Arc<Collection>,
     path: PathBuf,
-    options: IngestOptions,
+    mut options: IngestOptions,
 ) -> Arc<IngestJob> {
+    options.build_threads = state.config.build_threads;
     let job = state.db.jobs.create(collection.name(), options.on_error);
     let worker_job = Arc::clone(&job);
     let handle =
@@ -73,6 +74,7 @@ pub async fn start_ingest(
     let options = IngestOptions {
         on_error: req.on_error,
         checkpoint_every: req.checkpoint_every.unwrap_or(DEFAULT_CHECKPOINT_EVERY),
+        ..IngestOptions::default()
     };
     let job = spawn_ingest(&state, collection, file, options);
     Ok((

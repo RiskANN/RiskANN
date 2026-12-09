@@ -8,10 +8,11 @@
 //!   caused the block layer to fetch/send (device I/O; page-cache hits are
 //!   not counted). `syscr`/`syscw` count read/write-family syscalls;
 //!   io_uring operations do not appear there.
-//! * CPU time: summed `/proc/self/task/*/schedstat` (nanoseconds on CPU) of
-//!   live threads. Phases measured here are single-threaded. The running
-//!   thread's value advances at scheduler ticks, so utilisation is only
-//!   reported for phases of at least `MIN_CPU_PHASE_SECS`.
+//! * CPU time: `utime + stime` of the whole process from `/proc/self/stat`,
+//!   which includes threads that already exited (the parallel build's
+//!   workers). Resolution is one clock tick (10 ms), so utilisation is only
+//!   reported for phases of at least `MIN_CPU_PHASE_SECS`; 1.0 = one core,
+//!   so a parallel phase can exceed 1.
 //! * Cache counters come from the storage backend's own page cache
 //!   (`Collection::storage_cache_stats`); `None` for the mmap backend.
 
@@ -50,13 +51,19 @@ fn proc_io() -> Option<ProcIo> {
     Some(io)
 }
 
+/// Process CPU time (user + system) in nanoseconds, including threads that
+/// have already exited, from `/proc/self/stat` (`utime`, `stime`; clock ticks
+/// of `USER_HZ` = 100 on Linux).
 fn cpu_ns() -> Option<u64> {
-    let mut total = 0u64;
-    for task in std::fs::read_dir("/proc/self/task").ok()?.flatten() {
-        let stat = std::fs::read_to_string(task.path().join("schedstat")).ok()?;
-        total += stat.split_whitespace().next()?.parse::<u64>().ok()?;
-    }
-    Some(total)
+    const NS_PER_TICK: u64 = 1_000_000_000 / 100;
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // Fields after the command name, which is in parentheses and may contain
+    // spaces: index 0 is field 3 (`state`), so `utime` (14) is 11.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    let utime: u64 = fields.get(11)?.parse().ok()?;
+    let stime: u64 = fields.get(12)?.parse().ok()?;
+    Some((utime + stime) * NS_PER_TICK)
 }
 
 pub struct Snapshot {
@@ -167,8 +174,7 @@ impl PhaseIo {
     }
 
     /// CPU time / wall time (1.0 = one core fully busy). `None` for phases
-    /// shorter than [`MIN_CPU_PHASE_SECS`]: schedstat only advances a running
-    /// thread's time at scheduler ticks, so short phases would read as ~0.
+    /// shorter than [`MIN_CPU_PHASE_SECS`], where tick resolution dominates.
     pub fn cpu_util(&self) -> Option<f64> {
         if self.wall_secs < MIN_CPU_PHASE_SECS {
             return None;
@@ -242,7 +248,7 @@ impl PhaseIo {
     pub fn summary(&self, op: &str) -> String {
         let mut parts = vec![format!("{:.2}s", self.wall_secs)];
         if let Some(u) = self.cpu_util() {
-            parts.push(format!("CPU {:.0}% of a core", u * 100.0));
+            parts.push(format!("CPU {:.0}% of a core ({:.1} cores)", u * 100.0, u));
         }
         if let Some(io) = self.io {
             parts.push(format!(
