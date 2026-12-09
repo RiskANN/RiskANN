@@ -23,8 +23,10 @@
 //! * Warm-up: every query is run `--warmup` times (default 1) per `ef_search`
 //!   before the measured pass, so results reflect a warm page cache.
 //! * `qps_single` = measured queries / total measured latency on one thread.
-//!   `qps_concurrent` (only with `--threads > 1`) = queries / wall time with
-//!   that many threads sharing one collection.
+//!   `qps_concurrent` (only with `--threads > 1`) = queries / wall time when
+//!   that many threads answer the query set once between them (big-ann's
+//!   batch throughput; until step 13 every thread ran every query).
+//! * Latency percentiles include p99.9 (`p999`, DiskANN's tail metric).
 //! * Recall@K = |ANN top-K ∩ true top-K| / min(K, n), averaged over queries.
 //!   The true top-K comes from `exact_search`, or from `--gt`; with a
 //!   ground-truth file that has distances, neighbours tied with the K-th
@@ -455,6 +457,7 @@ struct LatencySummary {
     p50: f64,
     p95: f64,
     p99: f64,
+    p999: f64,
     mean: f64,
     qps: f64,
 }
@@ -466,6 +469,7 @@ fn summarize(mut us: Vec<f64>) -> LatencySummary {
         p50: percentile(&us, 50.0),
         p95: percentile(&us, 95.0),
         p99: percentile(&us, 99.0),
+        p999: percentile(&us, 99.9),
         mean: if us.is_empty() {
             0.0
         } else {
@@ -931,7 +935,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
             "built_with": build_info.sidecar["built_with"],
             "exact_baseline": exact.as_ref().map(|e| json!({
                 "queries": cfg.exact_queries,
-                "latency_us": {"p50": e.p50, "p95": e.p95, "p99": e.p99, "mean": e.mean},
+                "latency_us": {"p50": e.p50, "p95": e.p95, "p99": e.p99, "p999": e.p999, "mean": e.mean},
                 "qps_single_thread": e.qps,
                 "recall_vs_ground_truth_file": exact_vs_gt,
             })),
@@ -1004,7 +1008,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
             "ef_search": ef,
             "recall_at_k": recall,
             "recall_at_k_strict": strict_sum / nq,
-            "latency_us": {"p50": s.p50, "p95": s.p95, "p99": s.p99, "mean": s.mean},
+            "latency_us": {"p50": s.p50, "p95": s.p95, "p99": s.p99, "p999": s.p999, "mean": s.mean},
             "qps_single_thread": s.qps,
             "qps_concurrent": qps_concurrent,
             "avg_visited_nodes": visited as f64 / nq,
@@ -1097,7 +1101,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         "source_read_bytes": build_info.sidecar["built_with"]["source_read_bytes"],
         "exact_baseline": exact.as_ref().map(|e| json!({
             "queries": cfg.exact_queries,
-            "latency_us": {"p50": e.p50, "p95": e.p95, "p99": e.p99, "mean": e.mean},
+            "latency_us": {"p50": e.p50, "p95": e.p95, "p99": e.p99, "p999": e.p999, "mean": e.mean},
             "qps_single_thread": e.qps,
             "recall_vs_ground_truth_file": exact_vs_gt,
         })),
@@ -1114,7 +1118,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
             "reload": reload_io.to_json(),
             "cold_search": {
                 "ef_search": cfg.cold_ef,
-                "latency_us": {"p50": cold.p50, "p95": cold.p95, "p99": cold.p99, "mean": cold.mean},
+                "latency_us": {"p50": cold.p50, "p95": cold.p95, "p99": cold.p99, "p999": cold.p999, "mean": cold.mean},
                 "io": cold_io.to_json(),
             },
         },
@@ -1150,14 +1154,20 @@ fn concurrent_qps(
     opts: QueryOptions,
     threads: usize,
 ) -> Result<f64, BoxError> {
-    // Each thread runs the full query set once.
+    // Batch throughput as big-ann-benchmarks measures it: every query once,
+    // the threads taking the next unanswered query until none is left;
+    // QPS = queries / wall time.
+    let next = std::sync::atomic::AtomicUsize::new(0);
     let start = Instant::now();
     let outcome: Result<(), String> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..threads)
             .map(|_| {
                 let c = Arc::clone(collection);
+                let next = &next;
                 s.spawn(move || -> Result<(), String> {
-                    for q in queries {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(q) = queries.get(i) else { break };
                         c.search(q, &opts).map_err(|e| e.to_string())?;
                     }
                     Ok(())
@@ -1172,7 +1182,7 @@ fn concurrent_qps(
     });
     outcome?;
     let secs = start.elapsed().as_secs_f64();
-    Ok((threads * queries.len()) as f64 / secs.max(1e-9))
+    Ok(queries.len() as f64 / secs.max(1e-9))
 }
 
 struct SweepRow {

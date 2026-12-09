@@ -608,7 +608,7 @@ cargo run --release -p engine --bin riskann-bench -- suite --profile full       
 | `--l-build` | `max(2r, 64)` | Construction beam |
 | `--entry-points` | 64 | Maximum number of entry points (`1` reproduces the single-entry behaviour) |
 | `--build-mode` | `bulk` | `bulk` (initial build) or `incremental` (first vector upserted, rest ingested incrementally) |
-| `--threads` | 1 | If > 1, also measure concurrent QPS with this many threads |
+| `--threads` | 1 | If > 1, also measure batch throughput: all queries once, split across this many threads (big-ann-benchmarks' QPS) |
 | `--warmup` | 1 | Unmeasured passes over the queries before each measured pass |
 | `--out` | `bench_results` | Output directory |
 | `--work-dir` | system temp | Where the temporary collection is built (deleted afterwards; see `--index` to keep it) |
@@ -637,7 +637,7 @@ With `--gt` and distances, `recall_at_k` counts neighbours tied with the k-th tr
 
 **Measurement environment.** On the maintainer's laptop, wrap every run in `scripts/hw-ryzen7435hs-micron512/bench-env.sh` (`setup` before testing, `run -- riskann-bench …` per run, `teardown` afterwards): it enforces the 16 GiB memory budget with a cgroup, turns off btrfs compression for the work directory, and records cgroup peak memory and the device's I/O including traffic from other programs. Details and the reasons in `AGENTS.md` ("Bench environment"); other machines should copy the script and adjust it. What standard benchmarks report, and which public datasets fit: `docs/BENCHMARK_STANDARDS.md`.
 
-**Public-dataset suite (`make`).** The root `Makefile` runs the BIGANN comparison unattended: for every size in `SIZES` it builds (or reuses) one index, checks exact search against the published ground truth, searches it with all five backends under every memory budget in `BUDGETS` (each run in its own cgroup, starting with the index evicted from the page cache), and writes `results/<date-time>-<target>/report.md` with everything behind it. `make search` repeats only the searches, `make variation` compares runs, `make smoke` tries the pipeline on 1M vectors, and `make builds` compares builds across backends. Targets, settings and the disk and memory rules are in `AGENTS.md` ("Benchmark suite"); paths for the maintainer's machine are in `scripts/hw-ryzen7435hs-micron512/bench.mk`.
+**Public-dataset suite (`make`).** The root `Makefile` runs the BIGANN comparison unattended: for every size in `SIZES` it builds (or reuses) one index, checks exact search against the published ground truth, searches it with all five backends under every memory budget in `BUDGETS` (each run in its own cgroup, starting with the index evicted from the page cache), and writes `results/<date-time>-<target>/report.md` with everything behind it. `make final` is the published configuration (20M and 50M, budgets 16G and 8G, three runs), `make search` repeats only the searches, `make variation` compares runs, `make smoke` tries the pipeline on 1M vectors, and `make builds` compares builds across backends. Targets, settings and the disk and memory rules are in `AGENTS.md` ("Benchmark suite"); paths for the maintainer's machine are in `scripts/hw-ryzen7435hs-micron512/bench.mk`.
 
 ### 16.3 `suite` profiles
 
@@ -676,7 +676,7 @@ Build, exact baseline, every measured `ef_search` pass, reload and the cold pass
 | `build_reused`, `kept_index`, `built_with` | `--index` bookkeeping: whether the build was reused, where the index is, and the original build's backend, storage, time and I/O |
 | `source_read_bytes` | Bytes of the `--base` file read during the build (part of the build's device reads) |
 | `exact_baseline` | `queries`, `latency_us{p50,p95,p99,mean}`, `qps_single_thread`, `recall_vs_ground_truth_file` (with `--gt`); `null` if no exact queries ran |
-| `sweep[]` | Per `ef_search`: `recall_at_k`, `recall_at_k_strict`, `latency_us{…}`, `qps_single_thread`, `qps_concurrent`, `avg_visited_nodes`, `avg_expanded_nodes`, `avg_distance_computations` |
+| `sweep[]` | Per `ef_search`: `recall_at_k`, `recall_at_k_strict`, `latency_us{p50,p95,p99,p999,mean}`, `qps_single_thread`, `qps_concurrent`, `avg_visited_nodes`, `avg_expanded_nodes`, `avg_distance_computations` |
 | `disk_bytes` | Size of the collection directory (data + JSON files) |
 | `reload_ms`, `reload_results_identical` | Reopen time and consistency check |
 | `peak_rss_kb` | Process high-water mark (includes the queries, the engine's id maps, the storage cache and touched mmap pages; not the base vectors) |
@@ -694,7 +694,7 @@ For a run that reused a kept index the build columns are empty, and for one with
 ### 16.6 Measurement rules
 
 - **Engine-level latency.** Latency is timed around `Collection::search` / `exact_search`.
-- **QPS definitions.** `qps_single` = queries ÷ total measured latency on one thread. `qps_concurrent` = (threads × queries) ÷ wall time.
+- **QPS definitions.** `qps_single` = queries ÷ total measured latency on one thread. `qps_concurrent` = queries ÷ wall time when `--threads` threads answer the query set once between them (before step 13 every thread ran every query).
 - **Warm and cold cache.** The `ef_search` sweep reflects a warm cache after warm-up; the cold pass (step 6) is the only cold measurement, and it is only truly cold for `direct-io` backends.
 - **I/O counters.** Device bytes come from `/proc/self/io` (`read_bytes`/`write_bytes`); io_uring operations do not appear in the syscall counts. Cache counters (`hit_ratio`, page reads, waits) come from the storage backend; a read served by an earlier prefetch counts as a hit, so read `pages_read_per_op` alongside the hit ratio.
 - **Comparability.** Numbers from different machines, build profiles, dimensions, distributions or cache states are **not** comparable.

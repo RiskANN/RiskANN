@@ -6,6 +6,13 @@ All notable changes to RiskANN are recorded here. The format follows [Keep a Cha
 
 The storage work (backends, page cache, parallel build, I/O accounting) is recorded step by step, with measurements, in `AGENTS.md` ("Status of the plan").
 
+### Changed: standard throughput and tail latency; the published run
+
+- `qps_concurrent` is now batch throughput as big-ann-benchmarks measures it: all queries once, split across `--threads` threads (it used to have every thread run every query: 16× the work and a different quantity).
+- Latency percentiles include p99.9 (`p999`).
+- The report adds p99.9 and, per budget, the smallest `ef_search` reaching Recall@10 0.90 and 0.95 with its QPS and latency.
+- `make final`: 20M and 50M, budgets 16G and 8G, 2000 queries, `ef_search` 16–256, three runs.
+
 ### Changed: suite hardened for unattended runs
 
 - Memory: opening an index peaks at ~208 B per vector (measured at 10M), not 140; the cache formula uses 210 B, and a pre-flight skips sizes and budgets that cannot fit (100M under 16 GiB needs ~20 GiB for ids alone), recording them in `skipped.txt` and the report. Default `SIZES` is `50M`.

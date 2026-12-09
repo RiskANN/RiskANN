@@ -35,7 +35,8 @@ reverted on its own.
 | 9. Bench environment script for the maintainer's machine | `dfd264c` | cgroup memory limit, device-wide vs own I/O, cgroup peak memory; found btrfs compression skewing backends (see "Bench environment") |
 | 10. Dataset files, published ground truth, kept and reused indexes | `b941858` | BIGANN first 1M (u8, 128-d): built with io-uring + direct-io, searched again with mmap from the kept index: identical recall and visit counts, nothing written; synthetic results unchanged |
 | 11. Unattended BIGANN suite: `make`, reports, variation | `c7dbe81` | `make smoke` (1M, 5 backends, 16G and 1G): exact search = TEXMEX ground truth (1.0000), recall identical on all backends; found and fixed an unfair cache size for direct-io under small budgets |
-| 12. Suite hardening for unattended runs | (this commit) | Opening an index measured at 208 B/vector (10M) → cache formula and a memory pre-flight; scripts run from snapshots; big-ann 10M ground truth = exact search (1.0000); default `SIZES=50M` |
+| 12. Suite hardening for unattended runs | `f520dfe` | Opening an index measured at 208 B/vector (10M) → cache formula and a memory pre-flight; scripts run from snapshots; big-ann 10M ground truth = exact search (1.0000); default `SIZES=50M` |
+| 13. Published-run settings and standard metrics | (this commit) | `make final`: 20M and 50M × 16G and 8G (50M at 8G skipped: ids), 2000 queries, `ef_search` to 256, 3 runs; batch QPS as big-ann measures it, p99.9, QPS/latency at Recall@10 0.90 / 0.95 in the report |
 
 The original problem and its measurement: with `O_DIRECT`, every 128–256 byte
 record access was a 4 KiB transfer, every write a 4 KiB read-modify-write, and
@@ -205,6 +206,7 @@ big-ann ground truth `bigann-10M`, `bigann-100M`, and the TEXMEX tarball
 | `make indexes` | Builds only |
 | `make builds` | Every backend builds its own index under the first budget (build comparison) |
 | `make report`, `make variation` | `results/latest/report.md`; mean and spread across all `results/*` |
+| `make final` | The published run: `SIZES="20M 50M"`, `BUDGETS="16G 8G"`, 2000 queries, `EF=16,32,64,128,256`, `RUNS=3`. 20M at 16G is the in-memory reference (cache ≈ index), 20M at 8G and 50M at 16G are disk-bound (cache 32 % and 20 % of the index), 50M at 8G is skipped (ids need ~10 GiB) |
 | `make smoke` | The whole pipeline on 1M vectors, budgets 16G and 1G (minutes) |
 | `make status`, `make clean-indexes`, `make env-check` | Kept indexes and disk, cgroup; delete kept indexes; machine check |
 
@@ -457,8 +459,9 @@ flight (50k, 8 MiB cache, 16 threads: pool peak 14–15 MiB).
    `--base/--query-file/--gt/--gt-dist/--exact-queries`, tie-aware recall).
    Remaining: validate against a published ground-truth file on real data
    (see blockers), and an i8 or f32 set when one is downloaded.
-3. **Standard metrics** listed above: batch QPS best-of-N at all threads,
-   p99.9, QPS/latency at recall 0.9/0.95.
+3. **Standard metrics**: done in step 13 except best-of-N (the report
+   gives mean ± CV over `RUNS`; big-ann takes the best of 5) and beam
+   width (item 7).
 4. **Bounded per-vector engine memory** (124 B per vector at rest, ~208 B
    while opening; blocks 100M under 16 GiB, see above):
    e.g. implicit dense ids (external id = index) for numeric

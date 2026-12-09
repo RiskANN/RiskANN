@@ -11,6 +11,8 @@
 #                        expensive)
 #   make report          report for the latest results directory
 #   make variation       compare every results directory (mean, spread)
+#   make final           the published run: 20M and 50M, budgets 16G and 8G,
+#                        ef_search up to 256, 2000 queries, 3 runs each
 #   make smoke           quick end-to-end check on 1M vectors (minutes)
 #   make binaries        build riskann-bench for every backend
 #   make data            check the dataset files, extract ground truth
@@ -46,7 +48,7 @@ RUNS ?= 1
 QUERIES ?= 10000
 EF ?= 16,32,64,128
 K ?= 10
-# Threads for the concurrent-QPS pass (each runs all queries).
+# Threads for the batch-throughput pass (all queries once, split across them).
 THREADS ?= 16
 WARMUP ?= 1
 # Exact-search queries that check each index against the ground truth.
@@ -64,7 +66,15 @@ export DATA BASE QUERY_FILE WORK RESULTS_ROOT ENV_SCRIPT SIZES BACKENDS BUILD_BA
 
 SUITE = scripts/bench-suite.sh
 
-.PHONY: all bench search indexes builds report variation smoke binaries data env-check status clean-indexes
+# The run whose results are published (see AGENTS.md, "Benchmark suite").
+# 50M under 8G is skipped by the pre-flight (its ids alone need ~10 GiB).
+FINAL_SIZES ?= 20M 50M
+FINAL_BUDGETS ?= 16G 8G
+FINAL_QUERIES ?= 2000
+FINAL_RUNS ?= 3
+FINAL_EF ?= 16,32,64,128,256
+
+.PHONY: all bench final search indexes builds report variation smoke binaries data env-check status clean-indexes
 
 all: bench
 
@@ -85,6 +95,10 @@ report:
 
 variation:
 	python3 -I scripts/bench-report.py --variation $(RESULTS_ROOT)
+
+final:
+	$(MAKE) bench SIZES="$(FINAL_SIZES)" BUDGETS="$(FINAL_BUDGETS)" QUERIES=$(FINAL_QUERIES) \
+		RUNS=$(FINAL_RUNS) EF=$(FINAL_EF)
 
 smoke:
 	$(MAKE) bench SIZES=1M BUDGETS="16G 1G" QUERIES=1000 EF=32,64 THREADS=4 EXACT_QUERIES=20 PROGRESS_SECS=10

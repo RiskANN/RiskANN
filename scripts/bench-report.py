@@ -98,6 +98,43 @@ def run_memory(m, e):
     return f"{limit / 2**30:.0f}G" if limit else ""
 
 
+def mean_of(vals):
+    vals = [v for v in vals if v is not None]
+    return statistics.fmean(vals) if vals else None
+
+
+def target_table(by_backend, efs, targets=(0.90, 0.95)):
+    """Per backend and recall target: the smallest ef_search whose mean
+    Recall@k (ties) reaches the target, with its throughput and latency."""
+    rows = []
+    for target in targets:
+        for backend in sorted(by_backend, key=backend_key):
+            hit = None
+            for ef in efs:
+                pts = [s for _, d in by_backend[backend] for s in d.get("sweep", []) if s["ef_search"] == ef]
+                if pts and mean_of(s.get("recall_at_k") for s in pts) >= target:
+                    hit = (ef, pts)
+                    break
+            if hit is None:
+                rows.append([f"{target:.2f}", backend, "not reached", "", "", "", "", "", ""])
+                continue
+            ef, pts = hit
+            rows.append([
+                f"{target:.2f}", backend, ef,
+                num(mean_of(s.get("recall_at_k") for s in pts), "{:.4f}"),
+                num(mean_of(s.get("qps_single_thread") for s in pts), "{:.0f}"),
+                num(mean_of(s.get("qps_concurrent") for s in pts), "{:.0f}"),
+                num(mean_of(s["latency_us"]["p50"] for s in pts)),
+                num(mean_of(s["latency_us"].get("p999") for s in pts)),
+                num(mean_of(cache_val(s.get("io"), "pages_read_per_op") for s in pts), "{:.1f}"),
+            ])
+    return ["### At a recall target", "",
+            "Smallest swept `ef_search` whose mean Recall@k (ties) reaches the target (no interpolation); "
+            "QPS N threads is batch throughput (all queries once, split across the threads).", "",
+            table(["target", "backend", "ef_search", "Recall@k", "QPS 1 thread", "QPS N threads", "p50 µs",
+                   "p99.9 µs", "page reads/query"], rows), ""]
+
+
 def report(res):
     bench, env = load(res)
     lines = [f"# Benchmark results: `{res.name}`", ""]
@@ -200,6 +237,7 @@ def report(res):
                     agg(lambda p: p[2].get("recall_at_k_strict"), "{:.4f}"),
                     agg(lambda p: p[2]["latency_us"]["p50"]),
                     agg(lambda p: p[2]["latency_us"]["p99"]),
+                    agg(lambda p: p[2]["latency_us"].get("p999")),
                     agg(lambda p: p[2].get("qps_single_thread"), "{:.0f}"),
                     agg(lambda p: p[2].get("qps_concurrent"), "{:.0f}"),
                     agg(lambda p: cache_val(p[2].get("io"), "pages_read_per_op"), "{:.1f}"),
@@ -211,9 +249,10 @@ def report(res):
                     agg(lambda p: foreign_rate(env.get(p[1]["label"])), "{:.2f}"),
                 ])
             lines += [f"### ef_search {ef}", "", table(
-                ["backend", "runs", "Recall@k (ties)", "strict", "p50 µs", "p99 µs", "QPS 1 thread", "QPS N threads",
+                ["backend", "runs", "Recall@k (ties)", "strict", "p50 µs", "p99 µs", "p99.9 µs", "QPS 1 thread", "QPS N threads",
                  "page reads/query", "dev read KiB/query", "visited", "cold p50 µs", "peak RSS MiB", "cgroup peak MiB",
                  "foreign MiB/s"], rows), ""]
+        lines += target_table(by_backend, efs)
         lines += ["With several runs a value shows `mean ±CV`. Recall must be identical across backends (same index); "
                   "a difference means a bug. Foreign MiB/s is disk traffic from other programs during the run.", ""]
 
@@ -248,10 +287,11 @@ def variation(root):
         rows.append([size, mem, backend, ef, len(pts), len({r for r, _ in pts}),
                      stat([s["latency_us"]["p50"] for _, s in pts], "{:.0f}"),
                      stat([s["latency_us"]["p99"] for _, s in pts], "{:.0f}"),
+                     stat([s["latency_us"].get("p999") for _, s in pts], "{:.0f}"),
                      stat([s.get("qps_single_thread") for _, s in pts], "{:.0f}"),
                      stat([s.get("qps_concurrent") for _, s in pts], "{:.0f}"),
                      "same" if len(recalls) == 1 else f"DIFFERS {sorted(recalls)}"])
-    lines += [table(["size", "memory", "backend", "ef", "runs", "result dirs", "p50 µs", "p99 µs", "QPS 1 thread",
+    lines += [table(["size", "memory", "backend", "ef", "runs", "result dirs", "p50 µs", "p99 µs", "p99.9 µs", "QPS 1 thread",
                      "QPS N threads", "recall"], rows), ""]
     text = "\n".join(lines) + "\n"
     (root / "variation.md").write_text(text)
