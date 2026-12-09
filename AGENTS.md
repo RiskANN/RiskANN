@@ -32,7 +32,8 @@ reverted on its own.
 | 6. Cache page buffers from a recycling slab pool | `42f031f` | 300k × 128, 256 MiB cache: peak RSS 435 → 263 MiB; 50k, 8 MiB cache: 97 → 39 MiB; output byte-identical |
 | 7. Baseline: `standard` suite on all five backends, 256 MiB cache | `fc5c51d` | See "Baseline" below; results in `bench_results/baseline-256mib/` |
 | 8. Remove the server, web console and server-only engine code | `096a2dd` | Benchmark only; seeded runs give identical recall, visit and distance counts, out-degree and disk size (`--build-threads` 1 and 8) |
-| 9. Bench environment script for the maintainer's machine | (this commit) | cgroup memory limit, device-wide vs own I/O, cgroup peak memory; found btrfs compression skewing backends (see "Bench environment") |
+| 9. Bench environment script for the maintainer's machine | `dfd264c` | cgroup memory limit, device-wide vs own I/O, cgroup peak memory; found btrfs compression skewing backends (see "Bench environment") |
+| 10. Dataset files, published ground truth, kept and reused indexes | (this commit) | BIGANN first 1M (u8, 128-d): built with io-uring + direct-io, searched again with mmap from the kept index: identical recall and visit counts, nothing written; synthetic results unchanged |
 
 The original problem and its measurement: with `O_DIRECT`, every 128–256 byte
 record access was a 4 KiB transfer, every write a 4 KiB read-modify-write, and
@@ -315,10 +316,14 @@ some subset sizes: verify which), otherwise compute it once with a blocked
 scan (all queries per pass over the base) and store it.
 
 **Blockers found so far** (they set the order of the open items below):
-- The bench only generates synthetic data: there is no dataset-file reader
-  (the JSONL reader went with the server in step 8; as text, a 100M × 96 set
-  would be ~10× the binary size and parsing would dominate). A binary
-  reader is needed.
+- Fixed in step 10: the bench reads dataset files (`--base`, `--query-file`,
+  `--gt`). Still open: validating the tie-aware recall against a
+  *published* ground-truth file on real data (BIGANN has none at 1M on
+  big-ann; the TEXMEX tarball with 1M…1B ground truth downloads at
+  ~15 KiB/s, ~9 h; the 10M prefix with big-ann GT is a 1.28 GB download).
+- `exact_search` is single-threaded: 215 ms per query at 1M × 128 (BIGANN,
+  io-uring + direct-io, data cached; 94 ms with mmap), so exact ground truth
+  is impractical beyond a few million vectors; use published GT.
 - **Id maps: 124 B per vector** (`external_ids: Vec<String>` + `id_map:
   HashMap<String, u32>`, ids `v0…`, measured alone at 100k and 300k), i.e.
   ~12.4 GB at 100M vectors, plus a transient while the HashMap resizes (old
@@ -333,6 +338,20 @@ scan (all queries per pass over the base) and store it.
 - Fixed in step 6: each cached page cost two pages of RAM (one
   `alloc_zeroed(4096, align 4096)` per page, placed 8 KiB apart by glibc;
   16 384 pages → 128 MiB RSS), and misses/evictions churned the heap.
+
+**First real dataset** (BIGANN first 1M, u8 → f32, 128-d, L2, R 32,
+`l_build` 64, 64 entry points, 16 build threads, `--cache-mb 1024` so the
+620 MiB index fits, under `bench-env.sh`, desktop running, EPP `power`,
+2026-12-09; 200 queries, exact search as ground truth; one run, not a
+final measurement):
+- build 228 s at 13.2 cores busy (CPU-bound; 122 MiB of source read, 743
+  MiB written), Recall@10 0.819 / 0.895 / 0.948 / 0.977 at `ef_search`
+  16 / 32 / 64 / 128; cgroup peak 924 MiB.
+- Search p50 at `ef_search` 64: io-uring + direct-io 851 µs (cache warm),
+  mmap 447 µs on the same kept index. Cold pass on io-uring + direct-io:
+  p50 12.8 ms, 522 page reads (2.0 MiB) per query.
+- Foreign writes from the desktop: 0.3–1.3 MiB/s, independent of the
+  build's own writes (checked in the 1 s samples).
 
 **Memory accounting** (peak RSS of `riskann-bench`, n=300k, dim 128,
 256 MiB cache, 16 threads, io-uring + direct-io, btrfs, 2026-12-09).
@@ -352,19 +371,13 @@ old split overstates the waste and understates the remainder. Budget a run
 as roughly `cache + 124 B × n + ~50 MiB`, plus a few MiB of pages in
 flight (50k, 8 MiB cache, 16 threads: pool peak 14–15 MiB).
 
-## Open items (not started, in suggested order)
+## Open items (in suggested order)
 
-1. **Search an existing index** (`riskann-bench search --index DIR`, and a
-   way to keep the built collection): the format is identical on every
-   backend, so one build can serve all five search runs. Cuts build writes
-   (SSD wear, disk time) by 5× for search comparisons.
-2. **Binary dataset reader**: stream `.fbin` / `.u8bin` / `.i8bin` (header
-   `u32 n, u32 dim`, then row-major data) and `.fvecs` / `.bvecs` into
-   ingestion as `SourceItem`s, converting to f32, with a first-N limit; and
-   `riskann-bench run --base FILE --queries FILE [--gt FILE]` using the
-   published ground truth (big-ann format: `u32 n, u32 k`, n×k `u32` ids,
-   then n×k `f32` squared distances), with tie-aware recall. Formats are
-   verified (see above); the reader must take N (headers give the full 1B).
+1. ~~Search an existing index~~: done in step 10 (`--index DIR`).
+2. ~~Binary dataset reader~~: done in step 10 (`engine::datafile`,
+   `--base/--query-file/--gt/--gt-dist/--exact-queries`, tie-aware recall).
+   Remaining: validate against a published ground-truth file on real data
+   (see blockers), and an i8 or f32 set when one is downloaded.
 3. **Standard metrics** listed above: batch QPS best-of-N at all threads,
    p99.9, QPS/latency at recall 0.9/0.95.
 4. **Bounded per-vector engine memory** (124 B per vector, see above):

@@ -5,9 +5,17 @@
 //! riskann-bench suite [--profile quick|standard|full] [--out DIR]
 //! ```
 //!
-//! Everything is generated from fixed seeds, so a run is reproducible on the
-//! same machine and build. Numbers from different machines, build profiles,
-//! dimensions or data distributions are not directly comparable.
+//! Data is either generated from fixed seeds (reproducible on the same
+//! machine and build) or read from public dataset files (`--base`,
+//! `--query-file`, optional published ground truth `--gt`; see
+//! `engine::datafile`). Numbers from different machines, build profiles,
+//! dimensions or datasets are not directly comparable.
+//!
+//! `--index DIR` keeps the built collection in DIR with a description of
+//! the dataset and parameters (`bench-index.json`). A later run with the
+//! same `--index` reuses it instead of building, after checking that the
+//! dataset and parameters match: one build can be searched with every
+//! storage backend (the on-disk format is the same).
 //!
 //! Measurement notes (also written into every result file):
 //! * Latency is measured around `Collection::search` / `exact_search`
@@ -17,7 +25,13 @@
 //! * `qps_single` = measured queries / total measured latency on one thread.
 //!   `qps_concurrent` (only with `--threads > 1`) = queries / wall time with
 //!   that many threads sharing one collection.
-//! * Recall@K = |ANN top-K ∩ exact top-K| / min(K, n), averaged over queries.
+//! * Recall@K = |ANN top-K ∩ true top-K| / min(K, n), averaged over queries.
+//!   The true top-K comes from `exact_search`, or from `--gt`; with a
+//!   ground-truth file that has distances, neighbours tied with the K-th
+//!   true distance count as hits (big-ann-benchmarks' rule), and
+//!   `recall_at_k_strict` gives the plain overlap. `--exact-queries N`
+//!   then runs exact search on the first N queries as a baseline and as a
+//!   check of the reader against the ground truth.
 //! * `peak_rss_kb` is the process high-water mark (Linux `VmHWM`); it
 //!   includes the query vectors, the engine's id maps, touched mmap pages
 //!   and the storage backend's page cache, but not the base vectors (see
@@ -43,6 +57,7 @@ mod iostat;
 
 use engine::DistanceMetric;
 use engine::collection::{Collection, CollectionConfig, QueryOptions, default_l_build};
+use engine::datafile::{GroundTruth, VectorFile};
 use engine::dataset::{self, DatasetSpec, Distribution};
 use engine::ingest::{IngestOptions, IngestProgress, IngestRecord, SourceItem};
 use engine::limits::DEFAULT_ENTRY_POINTS;
@@ -52,6 +67,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 type BoxError = Box<dyn std::error::Error>;
@@ -61,8 +77,12 @@ usage:
   riskann-bench run [--n 10000] [--dim 64] [--metric l2|cosine] [--distribution clustered|gaussian|uniform|clustered:N]
                     [--seed 42] [--queries 200] [--k 10] [--ef 16,32,64,128,256] [--r 32] [--alpha 1.2]
                     [--l-build 64] [--entry-points 64] [--build-mode bulk|incremental] [--threads 1] [--warmup 1]
-                    [--out bench_results] [--work-dir DIR] [--label NAME]
+                    [--out bench_results] [--work-dir DIR] [--label NAME] [--index DIR]
                     [--cache-mb MiB] [--uring-queue-depth N] [--cold-ef 64] [--build-threads 0]
+      dataset files instead of synthetic data (--n/--queries then default to all rows):
+                    --base FILE --query-file FILE [--gt FILE [--gt-dist FILE]] [--exact-queries N]
+                    FILE names contain .u8bin, .i8bin, .fbin, .bvecs or .fvecs; --gt is big-ann
+                    format or .ivecs (+ --gt-dist .fvecs)
   riskann-bench suite [--profile quick|standard|full] [--out bench_results] [--threads 1]
                       [--cache-mb MiB] [--uring-queue-depth N] [--cold-ef 64] [--build-threads 0]";
 
@@ -113,15 +133,32 @@ impl Args {
     }
 }
 
+/// Where the base vectors and queries come from.
+#[derive(Debug, Clone)]
+enum DataSource {
+    /// Deterministic synthetic data (`engine::dataset`).
+    Synthetic { distribution: Distribution, seed: u64 },
+    /// Public dataset files (`engine::datafile`): the first `n` base
+    /// vectors and the first `queries` queries.
+    File {
+        base: VectorFile,
+        query_file: VectorFile,
+        gt: Option<PathBuf>,
+        gt_dist: Option<PathBuf>,
+    },
+}
+
 #[derive(Debug, Clone)]
 struct RunConfig {
     label: String,
     n: usize,
     dim: usize,
     metric: DistanceMetric,
-    distribution: Distribution,
-    seed: u64,
+    data: DataSource,
     queries: usize,
+    /// Queries answered by exact search (the exact baseline). Without a
+    /// ground-truth file these are the ground truth, so all queries.
+    exact_queries: usize,
     k: usize,
     efs: Vec<usize>,
     r: usize,
@@ -133,6 +170,8 @@ struct RunConfig {
     warmup: usize,
     out: PathBuf,
     work_dir: PathBuf,
+    /// Keep the collection in this directory, and reuse it if it exists.
+    index: Option<PathBuf>,
     /// Storage page-cache budget (sets `RISKANN_CACHE_MB`).
     cache_mb: Option<usize>,
     /// io_uring queue depth and batch size (sets `RISKANN_URING_*`).
@@ -166,17 +205,33 @@ const RUN_KEYS: &[&str] = &[
     "uring-queue-depth",
     "cold-ef",
     "build-threads",
+    "base",
+    "query-file",
+    "gt",
+    "gt-dist",
+    "exact-queries",
+    "index",
 ];
+
+/// First component of a file name ("base.1B.u8bin" -> "base"), prefixed
+/// with its directory's name ("bigann-base").
+fn file_tag(p: &Path) -> String {
+    let stem = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.split('.').next())
+        .unwrap_or("file");
+    match p.parent().and_then(|d| d.file_name()).and_then(|d| d.to_str()) {
+        Some(dir) => format!("{dir}-{stem}"),
+        None => stem.to_string(),
+    }
+}
 
 impl RunConfig {
     fn from_args(a: &Args) -> Result<Self, BoxError> {
         a.check_known(RUN_KEYS)?;
-        let n: usize = a.get("n", 10_000)?;
-        let dim: usize = a.get("dim", 64)?;
         let metric = DistanceMetric::parse(&a.get_str("metric", "l2"))
             .ok_or("--metric must be l2 or cosine")?;
-        let distribution = Distribution::parse(&a.get_str("distribution", "clustered"))
-            .ok_or("--distribution must be uniform, gaussian, clustered or clustered:N")?;
         let r: usize = a.get("r", 32)?;
         let efs: Vec<usize> = a
             .get_str("ef", "16,32,64,128,256")
@@ -190,29 +245,92 @@ impl RunConfig {
             "incremental" => true,
             _ => return Err("--build-mode must be bulk or incremental".into()),
         };
-        let seed: u64 = a.get("seed", 42)?;
         let entry_points: usize = a.get("entry-points", DEFAULT_ENTRY_POINTS)?;
+
+        let (data, n, dim, queries) = match a.values.get("base") {
+            None => {
+                for key in ["query-file", "gt", "gt-dist"] {
+                    if a.values.contains_key(key) {
+                        return Err(format!("--{key} needs --base").into());
+                    }
+                }
+                let distribution = Distribution::parse(&a.get_str("distribution", "clustered"))
+                    .ok_or("--distribution must be uniform, gaussian, clustered or clustered:N")?;
+                let data = DataSource::Synthetic { distribution, seed: a.get("seed", 42)? };
+                (data, a.get("n", 10_000usize)?, a.get("dim", 64usize)?, a.get("queries", 200usize)?)
+            }
+            Some(base_path) => {
+                for key in ["distribution", "seed"] {
+                    if a.values.contains_key(key) {
+                        return Err(format!("--{key} applies to synthetic data, not --base").into());
+                    }
+                }
+                let base = VectorFile::open(base_path).map_err(|e| format!("--base: {e}"))?;
+                let qpath = a.values.get("query-file").ok_or("--base needs --query-file")?;
+                let query_file = VectorFile::open(qpath).map_err(|e| format!("--query-file: {e}"))?;
+                if query_file.dim != base.dim {
+                    return Err(format!("queries have dimension {}, base vectors {}", query_file.dim, base.dim).into());
+                }
+                if let Some(d) = a.values.get("dim").map(|d| d.parse::<usize>()) {
+                    if d.ok() != Some(base.dim) {
+                        return Err(format!("--dim does not match the file's dimension {}", base.dim).into());
+                    }
+                }
+                let n: usize = a.get("n", base.rows as usize)?;
+                if n as u64 > base.rows {
+                    return Err(format!("--n {n}: {} holds {} complete vectors", base_path, base.rows).into());
+                }
+                let queries: usize = a.get("queries", query_file.rows as usize)?;
+                if queries as u64 > query_file.rows {
+                    return Err(format!("--queries {queries}: {} holds {}", qpath, query_file.rows).into());
+                }
+                let dim = base.dim;
+                let data = DataSource::File {
+                    base,
+                    query_file,
+                    gt: a.values.get("gt").map(PathBuf::from),
+                    gt_dist: a.values.get("gt-dist").map(PathBuf::from),
+                };
+                (data, n, dim, queries)
+            }
+        };
+        let has_gt = matches!(&data, DataSource::File { gt: Some(_), .. });
+        if !has_gt && a.values.contains_key("gt-dist") {
+            return Err("--gt-dist needs --gt".into());
+        }
+        let exact_queries: usize = a.get("exact-queries", if has_gt { 0 } else { queries })?;
+        if !has_gt && exact_queries != queries {
+            return Err("without --gt, exact search is the ground truth: --exact-queries must equal --queries".into());
+        }
+        let data_tag = match &data {
+            DataSource::Synthetic { distribution, .. } => distribution.to_string().replace(':', "-"),
+            DataSource::File { base, .. } => file_tag(&base.path),
+        };
         let label = a.get_str(
             "label",
             &format!(
-                "n{n}_d{dim}_{}_{}_r{r}_e{entry_points}_{}",
+                "n{n}_d{dim}_{}_{data_tag}_r{r}_e{entry_points}_{build_mode}",
                 metric.name().to_lowercase(),
-                distribution.to_string().replace(':', "-"),
-                build_mode
             ),
         );
         let work_dir = match a.values.get("work-dir") {
             Some(p) => PathBuf::from(p),
             None => std::env::temp_dir().join(format!("riskann-bench-{}", std::process::id())),
         };
+        let index = a.values.get("index").map(PathBuf::from);
+        if let Some(dir) = &index {
+            let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            engine::collection::validate_collection_name(name)
+                .map_err(|e| format!("--index: the directory name {e}"))?;
+        }
         let cfg = RunConfig {
             label,
             n,
             dim,
             metric,
-            distribution,
-            seed,
-            queries: a.get("queries", 200)?,
+            data,
+            queries,
+            exact_queries,
             k: a.get("k", 10)?,
             efs,
             r,
@@ -224,6 +342,7 @@ impl RunConfig {
             warmup: a.get("warmup", 1)?,
             out: PathBuf::from(a.get_str("out", "bench_results")),
             work_dir,
+            index,
             cache_mb: a.values.get("cache-mb").map(|v| v.parse()).transpose().map_err(|_| "--cache-mb must be an integer")?,
             uring_queue_depth: a
                 .values
@@ -239,6 +358,9 @@ impl RunConfig {
         if cfg.n == 0 || cfg.queries == 0 || cfg.k == 0 {
             return Err("--n, --queries and --k must be positive".into());
         }
+        if cfg.exact_queries > cfg.queries {
+            return Err("--exact-queries must be <= --queries".into());
+        }
         if cfg.cold_ef < cfg.k {
             return Err("--cold-ef must be >= --k".into());
         }
@@ -246,6 +368,42 @@ impl RunConfig {
             return Err("--cache-mb and --uring-queue-depth must be positive".into());
         }
         Ok(cfg)
+    }
+
+    /// The dataset as recorded in results (and compared on index reuse;
+    /// `queries` is left out of that comparison).
+    fn dataset_json(&self) -> Value {
+        match &self.data {
+            DataSource::Synthetic { distribution, seed } => json!({
+                "source": "synthetic", "n": self.n, "dim": self.dim,
+                "distribution": distribution.to_string(), "seed": seed,
+            }),
+            DataSource::File { base, .. } => json!({
+                "source": "file",
+                "base": base.path.canonicalize().unwrap_or_else(|_| base.path.clone()),
+                "base_format": format!("{:?} {}", base.layout, base.component.name()),
+                "n": self.n, "dim": self.dim,
+            }),
+        }
+    }
+
+    fn index_json(&self) -> Value {
+        json!({
+            "metric": self.metric.name(), "r": self.r, "alpha": self.alpha, "l_build": self.l_build,
+            "entry_points": self.entry_points,
+            "build_mode": if self.incremental { "incremental" } else { "bulk" },
+        })
+    }
+
+    /// Data column of the CSV and the table header.
+    fn data_name(&self) -> String {
+        match &self.data {
+            DataSource::Synthetic { distribution, .. } => distribution.to_string(),
+            DataSource::File { base, .. } => format!(
+                "file:{}",
+                base.path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
+            ),
+        }
     }
 }
 
@@ -331,7 +489,7 @@ fn dir_size(p: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// Base vectors a generator thread may produce ahead of ingestion.
+/// Base vectors a generator or reader thread may produce ahead of ingestion.
 const GENERATE_AHEAD: usize = 1024;
 
 /// Ingestion source for base vectors `skip..`. A separate thread generates
@@ -358,6 +516,198 @@ fn base_source(spec: &DatasetSpec, skip: usize) -> impl Iterator<Item = SourceIt
     rx.into_iter()
 }
 
+/// Ingestion source for rows `skip..n` of a dataset file, read by a
+/// separate thread ahead of the build. The reader drops consumed pages of
+/// the file from the kernel page cache, so the source does not compete
+/// with the index for memory. `bytes` receives the bytes read.
+fn file_source(
+    file: &VectorFile,
+    n: usize,
+    skip: usize,
+    bytes: Arc<AtomicU64>,
+) -> Result<impl Iterator<Item = SourceItem> + use<>, BoxError> {
+    let mut reader = file.reader(n as u64)?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(GENERATE_AHEAD);
+    std::thread::spawn(move || {
+        for i in 0..n {
+            let Some(row) = reader.next() else { break };
+            bytes.store(reader.bytes_read(), Ordering::Relaxed);
+            let item = match row {
+                Ok(vector) if i >= skip => SourceItem::Record {
+                    line: (i - skip) as u64 + 1,
+                    record: IngestRecord { id: format!("v{i}"), vector },
+                },
+                Ok(_) => continue,
+                Err(e) => SourceItem::Fatal { line: (i + 1) as u64, reason: format!("dataset read error: {e}") },
+            };
+            let fatal = matches!(item, SourceItem::Fatal { .. });
+            if tx.send(item).is_err() || fatal {
+                break;
+            }
+        }
+    });
+    Ok(rx.into_iter())
+}
+
+/// Written into a kept index directory: what was built, and how.
+const INDEX_SIDECAR: &str = "bench-index.json";
+
+/// Build results, measured now or read from a kept index.
+struct BuildInfo {
+    reused: bool,
+    secs: f64,
+    avg_degree: f64,
+    io: Option<iostat::PhaseIo>,
+    sidecar: Value,
+}
+
+fn build(cfg: &RunConfig, coll_dir: &Path, storage: &Value) -> Result<(Collection, BuildInfo), BoxError> {
+    let config = CollectionConfig {
+        dim: cfg.dim,
+        metric: cfg.metric,
+        r: cfg.r,
+        alpha: cfg.alpha,
+        l_build: Some(cfg.l_build),
+        entry_points: Some(cfg.entry_points),
+    };
+    let initial_capacity = u32::try_from(cfg.n).map_err(|_| "--n too large")?;
+    eprintln!(
+        "[{}] building index ({})",
+        cfg.label,
+        if cfg.incremental { "incremental" } else { "bulk" }
+    );
+    let source_bytes = Arc::new(AtomicU64::new(0));
+    let options = IngestOptions { build_threads: cfg.build_threads, ..IngestOptions::default() };
+    if let DataSource::File { base, .. } = &cfg.data {
+        // Read the source from the device on every run, not from a cache
+        // left by an earlier run or the download.
+        base.drop_page_cache();
+    }
+    let build_start = Instant::now();
+    let build_snap = iostat::Snapshot::take(None);
+    let collection = Collection::create(coll_dir.to_path_buf(), "bench", config, initial_capacity)?;
+    let skip = usize::from(cfg.incremental);
+    let source: Box<dyn Iterator<Item = SourceItem>> = match &cfg.data {
+        DataSource::Synthetic { distribution, seed } => {
+            let spec = DatasetSpec { n: cfg.n, dim: cfg.dim, seed: *seed, distribution: *distribution };
+            if cfg.incremental {
+                let first = dataset::base_vectors(&spec).next().ok_or("--n must be positive")?;
+                collection.upsert("v0", &first)?;
+            }
+            Box::new(base_source(&spec, skip))
+        }
+        DataSource::File { base, .. } => {
+            if cfg.incremental {
+                let first = base.read_all(1)?.pop().ok_or("empty base file")?;
+                collection.upsert("v0", &first)?;
+            }
+            Box::new(file_source(base, cfg.n, skip, Arc::clone(&source_bytes))?)
+        }
+    };
+    let summary = collection.ingest(source, &options, &IngestProgress::default());
+    let secs = build_start.elapsed().as_secs_f64();
+    let io = iostat::delta(&build_snap, &iostat::Snapshot::take(Some(&collection)), cfg.n as u64);
+    if let Some(e) = &summary.error {
+        return Err(format!("build failed: {e}").into());
+    }
+    let n_live = collection.len()? as usize;
+    if n_live != cfg.n {
+        // Recall against a ground-truth file relies on internal id == row.
+        return Err(format!("built {n_live} vectors, expected {}", cfg.n).into());
+    }
+    collection.verify_graph()?;
+    let mut degree_sum = 0usize;
+    for id in 0..n_live as u32 {
+        degree_sum += collection.neighbors(id)?.len();
+    }
+    let avg_degree = degree_sum as f64 / n_live.max(1) as f64;
+    eprintln!("[{}] built in {:.2}s, avg degree {:.1}", cfg.label, secs, avg_degree);
+    eprintln!("[{}] build I/O: {}", cfg.label, io.summary("insert"));
+    let source_read = source_bytes.load(Ordering::Relaxed);
+    if source_read > 0 {
+        eprintln!(
+            "[{}] dataset file read: {} (included in the build's device reads)",
+            cfg.label,
+            iostat::bytes(source_read as f64)
+        );
+    }
+    let sidecar = json!({
+        "dataset": cfg.dataset_json(),
+        "index": cfg.index_json(),
+        "built_with": {
+            "backend": engine::collection::STORAGE_BACKEND,
+            "storage": storage,
+            "build_threads": cfg.build_threads,
+            "build_secs": secs,
+            "avg_out_degree": avg_degree,
+            "source_read_bytes": source_read,
+            "io": io.to_json(),
+        },
+    });
+    let info = BuildInfo { reused: false, secs, avg_degree, io: Some(io), sidecar };
+    Ok((collection, info))
+}
+
+/// Opens a kept index after checking that it holds the requested dataset
+/// and index parameters.
+fn reuse(cfg: &RunConfig, coll_dir: &Path) -> Result<(Collection, BuildInfo), BoxError> {
+    let path = coll_dir.join(INDEX_SIDECAR);
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        format!("{} exists but has no readable {INDEX_SIDECAR} ({e}); not an index kept by riskann-bench", coll_dir.display())
+    })?;
+    let sidecar: Value = serde_json::from_str(&text)?;
+    for (key, want) in [("dataset", cfg.dataset_json()), ("index", cfg.index_json())] {
+        if sidecar[key] != want {
+            return Err(format!(
+                "--index {} was built for a different {key}:\n  kept:      {}\n  requested: {}",
+                coll_dir.display(),
+                sidecar[key],
+                want
+            )
+            .into());
+        }
+    }
+    eprintln!(
+        "[{}] reusing index {} (built with {})",
+        cfg.label,
+        coll_dir.display(),
+        sidecar["built_with"]["backend"]
+    );
+    let collection = Collection::open(coll_dir.to_path_buf())?;
+    if collection.len()? as usize != cfg.n {
+        return Err(format!("kept index holds {} vectors, expected {}", collection.len()?, cfg.n).into());
+    }
+    let built = &sidecar["built_with"];
+    let info = BuildInfo {
+        reused: true,
+        secs: built["build_secs"].as_f64().unwrap_or(f64::NAN),
+        avg_degree: built["avg_out_degree"].as_f64().unwrap_or(f64::NAN),
+        io: None,
+        sidecar,
+    };
+    Ok((collection, info))
+}
+
+/// Recall of one query's results: (with ties counted, strict).
+enum Truth {
+    /// Exact top-k internal ids from `exact_search`.
+    Exact(Vec<HashSet<u32>>),
+    /// Published ground truth; internal id == row of the base file.
+    File(GroundTruth),
+}
+
+impl Truth {
+    fn recall(&self, query: usize, k: usize, denom: f64, found: &[u32]) -> (f64, f64) {
+        match self {
+            Truth::Exact(sets) => {
+                let r = found.iter().filter(|id| sets[query].contains(id)).count() as f64 / denom;
+                (r, r)
+            }
+            Truth::File(gt) => gt.recall(query, k, found),
+        }
+    }
+}
+
 fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
     if cfg!(debug_assertions) {
         eprintln!("warning: debug build; use `cargo run --release` for meaningful numbers");
@@ -376,89 +726,86 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
             std::env::set_var("RISKANN_URING_BATCH_SIZE", qd.to_string());
         }
     }
-    let spec = DatasetSpec {
-        n: cfg.n,
-        dim: cfg.dim,
-        seed: cfg.seed,
-        distribution: cfg.distribution,
-    };
-    let queries: Vec<Vec<f32>> = dataset::query_vectors(&spec, cfg.queries).collect();
-
-    let coll_dir = cfg.work_dir.join(&cfg.label);
-    if coll_dir.exists() {
-        std::fs::remove_dir_all(&coll_dir)?;
-    }
-    std::fs::create_dir_all(&cfg.work_dir)?;
-    let storage = iostat::storage_context(&cfg.work_dir);
-    let config = CollectionConfig {
-        dim: cfg.dim,
-        metric: cfg.metric,
-        r: cfg.r,
-        alpha: cfg.alpha,
-        l_build: Some(cfg.l_build),
-        entry_points: Some(cfg.entry_points),
-    };
-    let initial_capacity = u32::try_from(cfg.n).map_err(|_| "--n too large")?;
-
-    // ---- build ----
-    eprintln!(
-        "[{}] building index ({})",
-        cfg.label,
-        if cfg.incremental {
-            "incremental"
-        } else {
-            "bulk"
+    let queries: Vec<Vec<f32>> = match &cfg.data {
+        DataSource::Synthetic { distribution, seed } => {
+            let spec = DatasetSpec { n: cfg.n, dim: cfg.dim, seed: *seed, distribution: *distribution };
+            dataset::query_vectors(&spec, cfg.queries).collect()
         }
-    );
-    let build_start = Instant::now();
-    let build_snap = iostat::Snapshot::take(None);
-    let collection = Collection::create(coll_dir.clone(), "bench", config, initial_capacity)?;
-    let summary = if cfg.incremental {
-        let first = dataset::base_vectors(&spec).next().ok_or("--n must be positive")?;
-        collection.upsert("v0", &first)?;
-        collection.ingest(
-            base_source(&spec, 1),
-            &IngestOptions { build_threads: cfg.build_threads, ..IngestOptions::default() },
-            &IngestProgress::default(),
-        )
-    } else {
-        collection.ingest(
-            base_source(&spec, 0),
-            &IngestOptions { build_threads: cfg.build_threads, ..IngestOptions::default() },
-            &IngestProgress::default(),
-        )
+        DataSource::File { query_file, .. } => query_file.read_all(cfg.queries as u64)?,
     };
-    let build_secs = build_start.elapsed().as_secs_f64();
-    let build_io = iostat::delta(&build_snap, &iostat::Snapshot::take(Some(&collection)), cfg.n as u64);
-    if let Some(e) = &summary.error {
-        return Err(format!("build failed: {e}").into());
-    }
-    collection.verify_graph()?;
-    let n_live = collection.len()? as usize;
-    let mut degree_sum = 0usize;
-    for id in 0..n_live as u32 {
-        degree_sum += collection.neighbors(id)?.len();
-    }
-    let avg_degree = degree_sum as f64 / n_live.max(1) as f64;
-    eprintln!(
-        "[{}] built in {:.2}s, avg degree {:.1}",
-        cfg.label, build_secs, avg_degree
-    );
-    eprintln!("[{}] build I/O: {}", cfg.label, build_io.summary("insert"));
+    let file_gt = match &cfg.data {
+        DataSource::File { gt: Some(path), gt_dist, .. } => {
+            let gt = GroundTruth::read(path, gt_dist.as_deref()).map_err(|e| format!("--gt: {e}"))?;
+            if gt.queries < cfg.queries || gt.k < cfg.k {
+                return Err(format!(
+                    "--gt has {} queries × {} neighbours; the run needs {} × {}",
+                    gt.queries, gt.k, cfg.queries, cfg.k
+                )
+                .into());
+            }
+            if let Some(max) = gt.max_id().filter(|&m| m as usize >= cfg.n) {
+                return Err(format!(
+                    "--gt refers to vector {max}, but only the first {} are used: is it for another prefix?",
+                    cfg.n
+                )
+                .into());
+            }
+            Some(gt)
+        }
+        _ => None,
+    };
 
-    // ---- exact baseline / ground truth ----
-    let mut truth: Vec<HashSet<u32>> = Vec::with_capacity(cfg.queries);
-    let mut exact_us = Vec::with_capacity(cfg.queries);
+    std::fs::create_dir_all(&cfg.work_dir)?;
+    let (coll_dir, keep) = match &cfg.index {
+        Some(dir) => (dir.clone(), true),
+        None => (cfg.work_dir.join(&cfg.label), false),
+    };
+    let storage = iostat::storage_context(coll_dir.parent().unwrap_or(&cfg.work_dir));
+    let (collection, build_info) = if keep && coll_dir.exists() {
+        reuse(cfg, &coll_dir)?
+    } else {
+        if coll_dir.exists() {
+            std::fs::remove_dir_all(&coll_dir)?;
+        }
+        if let Some(parent) = coll_dir.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let (c, info) = build(cfg, &coll_dir, &storage)?;
+        if keep {
+            std::fs::write(coll_dir.join(INDEX_SIDECAR), serde_json::to_string_pretty(&info.sidecar)?)?;
+        }
+        (c, info)
+    };
+
+    // ---- exact baseline (and ground truth when there is no file) ----
+    let mut exact_sets: Vec<HashSet<u32>> = Vec::with_capacity(cfg.exact_queries);
+    let mut exact_us = Vec::with_capacity(cfg.exact_queries);
+    let mut exact_vs_gt = 0.0f64;
     let exact_snap = iostat::Snapshot::take(Some(&collection));
-    for q in &queries {
+    for (i, q) in queries.iter().take(cfg.exact_queries).enumerate() {
         let t = Instant::now();
         let r = collection.exact_search(q, cfg.k, false)?;
         exact_us.push(micros(t.elapsed()));
-        truth.push(r.hits.iter().map(|h| h.internal_id).collect());
+        let ids: Vec<u32> = r.hits.iter().map(|h| h.internal_id).collect();
+        if let Some(gt) = &file_gt {
+            exact_vs_gt += gt.recall(i, cfg.k, &ids).0;
+        }
+        exact_sets.push(ids.into_iter().collect());
     }
-    let exact = summarize(exact_us);
-    let exact_io = iostat::delta(&exact_snap, &iostat::Snapshot::take(Some(&collection)), cfg.queries as u64);
-    let denom = cfg.k.min(n_live).max(1) as f64;
+    let exact = (cfg.exact_queries > 0).then(|| summarize(exact_us));
+    let exact_io = iostat::delta(&exact_snap, &iostat::Snapshot::take(Some(&collection)), cfg.exact_queries as u64);
+    let exact_vs_gt = (file_gt.is_some() && cfg.exact_queries > 0).then(|| exact_vs_gt / cfg.exact_queries as f64);
+    if let Some(r) = exact_vs_gt {
+        eprintln!(
+            "[{}] exact search vs published ground truth on {} queries: recall@{} {r:.4} (checks the reader and the metric)",
+            cfg.label, cfg.exact_queries, cfg.k
+        );
+    }
+    let truth = match file_gt {
+        Some(gt) => Truth::File(gt),
+        None => Truth::Exact(exact_sets),
+    };
+    let denom = cfg.k.min(cfg.n).max(1) as f64;
 
     // ---- ANN sweep ----
     let collection = Arc::new(collection);
@@ -476,19 +823,17 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
             }
         }
         let mut lat = Vec::with_capacity(cfg.queries);
-        let (mut recall_sum, mut visited, mut expanded, mut dists) =
-            (0.0f64, 0usize, 0usize, 0usize);
+        let (mut recall_sum, mut strict_sum, mut visited, mut expanded, mut dists) =
+            (0.0f64, 0.0f64, 0usize, 0usize, 0usize);
         let pass_snap = iostat::Snapshot::take(Some(&collection));
-        for (q, t_set) in queries.iter().zip(&truth) {
+        for (i, q) in queries.iter().enumerate() {
             let t = Instant::now();
             let r = collection.search(q, &opts)?;
             lat.push(micros(t.elapsed()));
-            let hit = r
-                .hits
-                .iter()
-                .filter(|h| t_set.contains(&h.internal_id))
-                .count();
-            recall_sum += hit as f64 / denom;
+            let found: Vec<u32> = r.hits.iter().map(|h| h.internal_id).collect();
+            let (with_ties, strict) = truth.recall(i, cfg.k, denom, &found);
+            recall_sum += with_ties;
+            strict_sum += strict;
             visited += r.stats.visited_nodes;
             expanded += r.stats.expanded_nodes;
             dists += r.stats.distance_computations;
@@ -497,12 +842,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         let nq = cfg.queries as f64;
         let s = summarize(lat);
         let qps_concurrent = if cfg.threads > 1 {
-            Some(concurrent_qps(
-                &collection,
-                &queries,
-                opts,
-                cfg.threads,
-            )?)
+            Some(concurrent_qps(&collection, &queries, opts, cfg.threads)?)
         } else {
             None
         };
@@ -514,6 +854,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         sweep.push(json!({
             "ef_search": ef,
             "recall_at_k": recall,
+            "recall_at_k_strict": strict_sum / nq,
             "latency_us": {"p50": s.p50, "p95": s.p95, "p99": s.p99, "mean": s.mean},
             "qps_single_thread": s.qps,
             "qps_concurrent": qps_concurrent,
@@ -578,27 +919,51 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
     }
     drop(reopened);
     let peak_rss_kb = read_status_kb("/proc/self/status", "VmHWM:");
-    std::fs::remove_dir_all(coll_dir).ok();
+    if !keep {
+        std::fs::remove_dir_all(&coll_dir).ok();
+    }
 
+    let mut dataset = cfg.dataset_json();
+    dataset["queries"] = json!(cfg.queries);
+    dataset["queries_held_out"] = json!(true);
+    if let DataSource::File { query_file, gt, gt_dist, .. } = &cfg.data {
+        dataset["query_file"] = json!(query_file.path);
+        dataset["ground_truth"] = json!(gt);
+        dataset["ground_truth_distances"] = json!(gt_dist);
+        dataset["recall_rule"] = json!(if gt.is_some() {
+            "recall_at_k counts neighbours tied with the k-th true distance (within 1e-6) as hits, as big-ann-benchmarks does; recall_at_k_strict does not"
+        } else {
+            "ground truth from exact_search"
+        });
+    }
+    let cache_config = build_info
+        .io
+        .as_ref()
+        .and_then(|b| b.cache.as_ref())
+        .or(rows.first().and_then(|r| r.io.cache.as_ref()))
+        .map(iostat::cache_config_json);
     let result = json!({
         "label": cfg.label,
         "machine": machine,
-        "dataset": {
-            "n": cfg.n, "dim": cfg.dim, "distribution": cfg.distribution.to_string(),
-            "seed": cfg.seed, "queries": cfg.queries, "queries_held_out": true,
-        },
-        "index": {
-            "metric": cfg.metric.name(), "r": cfg.r, "alpha": cfg.alpha, "l_build": cfg.l_build, "entry_points": cfg.entry_points,
-            "build_mode": if cfg.incremental { "incremental" } else { "bulk" },
-        },
+        "dataset": dataset,
+        "index": cfg.index_json(),
         "k": cfg.k,
         "warmup_passes": cfg.warmup,
         "threads": cfg.threads,
         "build_threads": cfg.build_threads,
         "build_algorithm": if cfg.incremental { "incremental (sequential)" } else if cfg.build_threads > 1 { "batch-parallel" } else { "sequential" },
-        "build_secs": build_secs,
-        "avg_out_degree": avg_degree,
-        "exact_baseline": {"latency_us": {"p50": exact.p50, "p95": exact.p95, "p99": exact.p99, "mean": exact.mean}, "qps_single_thread": exact.qps},
+        "build_reused": build_info.reused,
+        "build_secs": (!build_info.reused).then_some(build_info.secs),
+        "avg_out_degree": build_info.avg_degree,
+        "kept_index": cfg.index,
+        "built_with": if build_info.reused { build_info.sidecar["built_with"].clone() } else { Value::Null },
+        "source_read_bytes": build_info.sidecar["built_with"]["source_read_bytes"],
+        "exact_baseline": exact.as_ref().map(|e| json!({
+            "queries": cfg.exact_queries,
+            "latency_us": {"p50": e.p50, "p95": e.p95, "p99": e.p99, "mean": e.mean},
+            "qps_single_thread": e.qps,
+            "recall_vs_ground_truth_file": exact_vs_gt,
+        })),
         "sweep": sweep,
         "disk_bytes": disk_bytes,
         "reload_ms": reload_ms,
@@ -606,8 +971,8 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         "peak_rss_kb": peak_rss_kb,
         "io": {
             "storage": storage,
-            "cache_config": build_io.cache.as_ref().map(iostat::cache_config_json),
-            "build": build_io.to_json(),
+            "cache_config": cache_config,
+            "build": build_info.io.as_ref().map(|b| b.to_json()),
             "exact_baseline": exact_io.to_json(),
             "reload": reload_io.to_json(),
             "cold_search": {
@@ -616,21 +981,21 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
                 "io": cold_io.to_json(),
             },
         },
-        "notes": "Latency measured around engine search calls. Recall@K = |ANN ∩ exact| / min(K, n). Per-ef I/O covers the measured pass only (after warm-up). See iostat.rs for I/O counter definitions.",
+        "notes": "Latency measured around engine search calls. Recall@K = |ANN ∩ true top-K| / min(K, n) (see dataset.recall_rule). Per-ef I/O covers the measured pass only (after warm-up). With a dataset file, build device reads include reading the file (source_read_bytes). See iostat.rs for I/O counter definitions.",
     });
 
     std::fs::create_dir_all(&cfg.out)?;
     let json_path = cfg.out.join(format!("{}.json", cfg.label));
     std::fs::write(&json_path, serde_json::to_string_pretty(&result)?)?;
     let report = RunReport {
-        build_secs,
-        exact: &exact,
+        build_secs: (!build_info.reused).then_some(build_info.secs),
+        exact: exact.as_ref(),
         disk_bytes,
         reload_ms,
         reload_consistent,
         peak_rss_kb,
         rows: &rows,
-        build_io: &build_io,
+        build_io: build_info.io.as_ref(),
         exact_io: &exact_io,
         reload_io: &reload_io,
         cold: &cold,
@@ -684,14 +1049,16 @@ struct SweepRow {
 }
 
 struct RunReport<'a> {
-    build_secs: f64,
-    exact: &'a LatencySummary,
+    /// `None` when a kept index was reused.
+    build_secs: Option<f64>,
+    /// `None` when no exact queries were run.
+    exact: Option<&'a LatencySummary>,
     disk_bytes: u64,
     reload_ms: f64,
     reload_consistent: bool,
     peak_rss_kb: Option<u64>,
     rows: &'a [SweepRow],
-    build_io: &'a iostat::PhaseIo,
+    build_io: Option<&'a iostat::PhaseIo>,
     exact_io: &'a iostat::PhaseIo,
     reload_io: &'a iostat::PhaseIo,
     cold: &'a LatencySummary,
@@ -738,7 +1105,10 @@ fn append_csv(cfg: &RunConfig, machine: &Value, r: &RunReport) -> Result<(), Box
     let mib = |b: Option<u64>| opt(b.map(|b| b as f64 / 1048576.0), 2);
     let kib = |b: Option<f64>| opt(b.map(|b| b / 1024.0), 2);
     let b = r.build_io;
-    let cache_mib = b.cache.map(|c| (c.capacity_pages * c.page_size) as f64 / 1048576.0);
+    let cache_mib = b
+        .and_then(|b| b.cache)
+        .or(r.rows.first().and_then(|row| row.io.cache))
+        .map(|c| (c.capacity_pages * c.page_size) as f64 / 1048576.0);
     for row in r.rows {
         let fields: Vec<String> = vec![
             cfg.label.clone(),
@@ -748,7 +1118,7 @@ fn append_csv(cfg: &RunConfig, machine: &Value, r: &RunReport) -> Result<(), Box
             cfg.n.to_string(),
             cfg.dim.to_string(),
             cfg.metric.name().into(),
-            cfg.distribution.to_string(),
+            cfg.data_name(),
             cfg.r.to_string(),
             cfg.alpha.to_string(),
             cfg.l_build.to_string(),
@@ -758,13 +1128,13 @@ fn append_csv(cfg: &RunConfig, machine: &Value, r: &RunReport) -> Result<(), Box
             cfg.queries.to_string(),
             cfg.threads.to_string(),
             cfg.build_threads.to_string(),
-            format!("{:.4}", r.build_secs),
-            opt(b.cpu_util(), 3),
-            mib(b.io.map(|i| i.read_bytes)),
-            mib(b.io.map(|i| i.write_bytes)),
-            opt(b.page_reads_per_op(), 2),
-            opt(b.hit_ratio(), 4),
-            opt(b.io_wait_fraction(), 3),
+            opt(r.build_secs, 4),
+            opt(b.and_then(|b| b.cpu_util()), 3),
+            mib(b.and_then(|b| b.io).map(|i| i.read_bytes)),
+            mib(b.and_then(|b| b.io).map(|i| i.write_bytes)),
+            opt(b.and_then(|b| b.page_reads_per_op()), 2),
+            opt(b.and_then(|b| b.hit_ratio()), 4),
+            opt(b.and_then(|b| b.io_wait_fraction()), 3),
             format!("{:.5}", row.recall),
             format!("{:.2}", row.latency.p50),
             format!("{:.2}", row.latency.p95),
@@ -783,9 +1153,9 @@ fn append_csv(cfg: &RunConfig, machine: &Value, r: &RunReport) -> Result<(), Box
             kib(r.cold_io.dev_read_per_op()),
             opt(r.cold_io.page_reads_per_op(), 2),
             opt(r.cold_io.hit_ratio(), 4),
-            format!("{:.2}", r.exact.p50),
-            format!("{:.1}", r.exact.qps),
-            kib(r.exact_io.dev_read_per_op()),
+            opt(r.exact.map(|e| e.p50), 2),
+            opt(r.exact.map(|e| e.qps), 1),
+            kib(r.exact.and_then(|_| r.exact_io.dev_read_per_op())),
             r.disk_bytes.to_string(),
             format!("{:.2}", r.reload_ms),
             r.peak_rss_kb.map(|k| k.to_string()).unwrap_or_default(),
@@ -806,7 +1176,7 @@ fn print_table(cfg: &RunConfig, r: &RunReport) {
         cfg.n,
         cfg.dim,
         cfg.metric.name(),
-        cfg.distribution,
+        cfg.data_name(),
         cfg.r,
         cfg.alpha,
         cfg.l_build,
@@ -817,13 +1187,14 @@ fn print_table(cfg: &RunConfig, r: &RunReport) {
         cfg.build_threads,
     );
     println!(
-        "build {:.2}s | disk {:.1} MiB | reload {:.1} ms (results identical: {}) | exact baseline p50 {:.1} us, {:.0} QPS",
-        r.build_secs,
+        "build {} | disk {:.1} MiB | reload {:.1} ms (results identical: {}) | exact baseline {}",
+        r.build_secs.map(|s| format!("{s:.2}s")).unwrap_or_else(|| "reused (kept index)".into()),
         r.disk_bytes as f64 / (1024.0 * 1024.0),
         r.reload_ms,
         r.reload_consistent,
-        r.exact.p50,
-        r.exact.qps
+        r.exact
+            .map(|e| format!("p50 {:.1} us, {:.0} QPS", e.p50, e.qps))
+            .unwrap_or_else(|| "not run".into()),
     );
     println!();
     println!(
@@ -849,8 +1220,13 @@ fn print_table(cfg: &RunConfig, r: &RunReport) {
     }
     println!();
     println!("I/O by phase:");
-    println!("- build:        {}", r.build_io.summary("insert"));
-    println!("- exact:        {}", r.exact_io.summary("query"));
+    match r.build_io {
+        Some(b) => println!("- build:        {}", b.summary("insert")),
+        None => println!("- build:        reused (see built_with in the JSON)"),
+    }
+    if r.exact.is_some() {
+        println!("- exact:        {}", r.exact_io.summary("query"));
+    }
     println!("- reload:       {}", r.reload_io.summary("vector"));
     println!(
         "- cold search:  ef={} p50 {:.1} us, p99 {:.1} us | {}",

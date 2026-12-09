@@ -5,6 +5,7 @@
 //! All engine operations are synchronous.
 
 pub mod collection;
+pub mod datafile;
 pub mod dataset;
 pub mod error;
 pub mod ingest;

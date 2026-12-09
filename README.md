@@ -526,7 +526,7 @@ cargo test --release -p engine --test engine    # faster for the recall tests
 
 ### 15.2 Test inventory
 
-Counts are `#[test]` functions; `crates/storage/tests/backends.rs` runs each of its tests on every compiled backend, so `cargo test` reports more. With the default features, `cargo test --workspace` runs 93 tests.
+Counts are `#[test]` functions; `crates/storage/tests/backends.rs` runs each of its tests on every compiled backend, so `cargo test` reports more. With the default features, `cargo test --workspace` runs 98 tests.
 
 | File | Tests | Covers |
 |---|---:|---|
@@ -538,6 +538,7 @@ Counts are `#[test]` functions; `crates/storage/tests/backends.rs` runs each of 
 | `crates/storage/src/aligned.rs` | 4 | Aligned buffers and the page pool: alignment, zeroing, recycling, lifetime, threads |
 | `crates/storage/src/direct_io.rs` | 3 | `O_DIRECT` alignment discovery (`direct-io` builds) |
 | `crates/storage/tests/backends.rs` | 29 | Every compiled backend: round trips, reopen without truncation, bounds, validation, corrupt and missing files, resize and repair, batch operations, the documented on-disk bytes, randomized operations against a model, prefetch, concurrent writers and readers (`…_lose_no_updates`, mutation-tested, see `AGENTS.md`), io_uring queue settings |
+| `crates/engine/src/datafile.rs` | 5 | `.u8bin`/`.i8bin`/`.fbin` and `.bvecs`/`.fvecs` reading, prefix downloads (header larger than the file), dimension checks, big-ann and `.ivecs`+`.fvecs` ground truth, tie-aware recall |
 | `crates/engine/src/dataset.rs` | 5 | SplitMix64 reference values, determinism, Gaussian moments, distribution parsing, streamed datasets equal `generate` |
 | `crates/engine/tests/engine.rs` | 29 | Empty/one-vector collections, hand-computed order, ties, `include_vectors`, id stability, validation, **Recall@10 ≥ 0.95** (L2 and cosine bulk, incremental), sorted/unique/deterministic results, identical builds, parallel build independent of thread count, sequential build kept, restart, growth beyond capacity, no truncation, dangling-edge repair, corrupt metadata, legacy format, ingestion (success, `fail_fast`, `skip`, fatal source error), concurrent search + upsert, `create` refusing existing directories and unsafe names, **clustered-L2 regression** (4 000 × 32-d, 32 clusters: Recall@10 ≥ 0.95 at `ef_search` 32 with entry points, and better than with one) |
 
@@ -570,6 +571,14 @@ cargo run --release -p engine --bin riskann-bench -- run \
 cargo run --release -p engine --bin riskann-bench --no-default-features --features io-uring,direct-io -- run \
   --n 50000 --dim 128 --cache-mb 8 --work-dir /path/on/the/disk/to/test
 
+# A public dataset (first N vectors of a file) with published ground truth
+riskann-bench run --base data/bigann/base.1B.u8bin --n 10000000 \
+  --query-file data/bigann/query.public.10K.u8bin --gt data/bigann/bigann-10M --exact-queries 20
+
+# Build once and keep the index; search it again with another backend's binary
+riskann-bench run ... --index ~/work/bigann-10M      # builds, keeps the directory
+riskann-bench run ... --index ~/work/bigann-10M      # same options: reuses it, search only
+
 # Predefined matrices
 cargo run --release -p engine --bin riskann-bench -- suite --profile quick      # minutes
 cargo run --release -p engine --bin riskann-bench -- suite --profile standard   # longer
@@ -597,12 +606,27 @@ cargo run --release -p engine --bin riskann-bench -- suite --profile full       
 | `--threads` | 1 | If > 1, also measure concurrent QPS with this many threads |
 | `--warmup` | 1 | Unmeasured passes over the queries before each measured pass |
 | `--out` | `bench_results` | Output directory |
-| `--work-dir` | system temp | Where the temporary collection is built (deleted afterwards) |
+| `--work-dir` | system temp | Where the temporary collection is built (deleted afterwards; see `--index` to keep it) |
 | `--label` | derived, e.g. `n10000_d64_l2_clustered-32_r32_e64_bulk` | File name for results |
 | `--cache-mb` | `RISKANN_CACHE_MB` or 256 | Storage page-cache budget (file backends) |
 | `--uring-queue-depth` | `RISKANN_URING_QUEUE_DEPTH` or 8 | io_uring queue depth and batch size |
 | `--cold-ef` | `max(k, 64)` | `ef_search` of the cold-cache pass after reopening |
 | `--build-threads` | 0 (one per core) | Bulk-build threads; `1` = sequential build (§5.3). Recorded as `build_threads` / `build_algorithm` |
+| `--index` | — | Keep the collection in this directory (its name must be a valid collection name) and write `bench-index.json` describing the dataset, parameters and build. If the directory already exists, reuse it instead of building, after checking that dataset and index parameters match; the run then measures search only (`build_reused: true`, `built_with` in the JSON). The on-disk format is the same for every backend, so one build serves all five. |
+
+**Dataset files** (instead of `--distribution`/`--seed`; formats in `crates/engine/src/datafile.rs` and `docs/BENCHMARK_STANDARDS.md`):
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--base` | — | Base vectors: a name containing `.u8bin`, `.i8bin`, `.fbin` (big-ann: `u32 n, u32 d` header) or `.bvecs`, `.fvecs` (TEXMEX). Converted to `f32`. A prefix downloaded with an HTTP range request works as is (only complete rows are used). |
+| `--n` | all complete rows | Use the first N vectors; internal id = row number |
+| `--query-file` | — | Queries, same formats; required with `--base` |
+| `--queries` | all rows | Use the first N queries |
+| `--gt` | — | Published ground truth for the first `--n` vectors: big-ann format (`u32 nq, u32 k`, ids, then distances) or `.ivecs`. Without it, exact search over the index is the ground truth (slow beyond a few million vectors). |
+| `--gt-dist` | — | `.fvecs` distances for `.ivecs` ground truth |
+| `--exact-queries` | all queries without `--gt`, 0 with it | Queries answered by exact search: the exact baseline, and with `--gt` a check of reader and metric (`recall_vs_ground_truth_file`, expected 1.0) |
+
+With `--gt` and distances, `recall_at_k` counts neighbours tied with the k-th true distance (within 1e-6) as hits, as big-ann-benchmarks does; `recall_at_k_strict` in the JSON is the plain overlap. The base file's cached pages are dropped before the build and while it is read, so the build reads it from the device and it does not take memory from the index; `source_read_bytes` reports how much of the build's device reads it accounts for.
 
 `suite` accepts `--cache-mb`, `--uring-queue-depth`, `--cold-ef` and `--build-threads` too. The backend is the one `riskann-bench` was compiled with (§13.1); put `--work-dir` on the disk you want to measure, not on a `tmpfs`.
 
@@ -621,8 +645,8 @@ All suite runs use 200 queries, k = 10, the clustered distribution and seed 42.
 ### 16.4 What one run does
 
 1. **Generate** the queries (not timed) and keep them in memory.
-2. **Build** the index (timed; includes the final fsync), then verify the graph invariants and the average out-degree. Base vectors are generated one at a time as ingestion reads them, so the bench never holds the base set in memory: with a `direct-io` backend and `--cache-mb`, a run can use more data than RAM (put `--work-dir` on a disk with room for `vectors.bin` and `graph.bin`). A generator thread runs up to 1 024 vectors ahead of ingestion, so the build time includes generation only where loading has to wait for it.
-3. **Ground truth.** Run exact search for every query; this is also the exact-baseline latency.
+2. **Build** the index (timed; includes the final fsync), unless `--index` names a kept index (then it is opened and checked instead), then verify the graph invariants and the average out-degree. Base vectors are generated (or read from `--base`) one at a time as ingestion takes them, so the bench never holds the base set in memory: with a `direct-io` backend and `--cache-mb`, a run can use more data than RAM (put `--work-dir` on a disk with room for `vectors.bin` and `graph.bin`). A generator thread runs up to 1 024 vectors ahead of ingestion, so the build time includes generation only where loading has to wait for it.
+3. **Ground truth.** Run exact search for every query (or for `--exact-queries` of them when `--gt` provides the ground truth); this is also the exact-baseline latency.
 4. **Sweep.** For each `ef_search`: warm up, then run the measured pass. Record Recall@K, latency percentiles, QPS, and mean visited nodes, expanded nodes and distance computations.
 5. **Storage and reload.** Measure the on-disk size, close the collection, reopen it (timed).
 6. **Cold search.** Run every query once at `--cold-ef` right after reopening. With a `direct-io` backend the cache starts empty; `buffered`/`io-uring`/`mmap` still benefit from the kernel page cache. Then check that 10 probe queries return the same results as before the reload.
@@ -638,12 +662,14 @@ Build, exact baseline, every measured `ef_search` pass, reload and the cold pass
 | Key | Content |
 |---|---|
 | `machine` | `cpu_model`, `logical_cpus`, `mem_total_kb`, `os`, `arch`, `build_profile`, `riskann_version` |
-| `dataset` | `n`, `dim`, `distribution`, `seed`, `queries`, `queries_held_out` |
+| `dataset` | `source` (`synthetic` or `file`), `n`, `dim`, `queries`; synthetic: `distribution`, `seed`; file: `base`, `base_format`, `query_file`, `ground_truth`, `recall_rule` |
 | `index` | `metric`, `r`, `alpha`, `l_build`, `build_mode` |
 | `k`, `warmup_passes`, `threads` | Run parameters |
-| `build_secs`, `avg_out_degree` | Build cost and graph density |
-| `exact_baseline` | `latency_us{p50,p95,p99,mean}`, `qps_single_thread` |
-| `sweep[]` | Per `ef_search`: `recall_at_k`, `latency_us{…}`, `qps_single_thread`, `qps_concurrent`, `avg_visited_nodes`, `avg_expanded_nodes`, `avg_distance_computations` |
+| `build_secs`, `avg_out_degree` | Build cost and graph density (`build_secs` is `null` when a kept index was reused) |
+| `build_reused`, `kept_index`, `built_with` | `--index` bookkeeping: whether the build was reused, where the index is, and the original build's backend, storage, time and I/O |
+| `source_read_bytes` | Bytes of the `--base` file read during the build (part of the build's device reads) |
+| `exact_baseline` | `queries`, `latency_us{p50,p95,p99,mean}`, `qps_single_thread`, `recall_vs_ground_truth_file` (with `--gt`); `null` if no exact queries ran |
+| `sweep[]` | Per `ef_search`: `recall_at_k`, `recall_at_k_strict`, `latency_us{…}`, `qps_single_thread`, `qps_concurrent`, `avg_visited_nodes`, `avg_expanded_nodes`, `avg_distance_computations` |
 | `disk_bytes` | Size of the collection directory (data + JSON files) |
 | `reload_ms`, `reload_results_identical` | Reopen time and consistency check |
 | `peak_rss_kb` | Process high-water mark (includes the queries, the engine's id maps, the storage cache and touched mmap pages; not the base vectors) |
@@ -656,7 +682,7 @@ Build, exact baseline, every measured `ef_search` pass, reload and the cold pass
 
 `label, backend, fs_type, cache_mib, n, dim, metric, distribution, r, alpha, l_build, build_mode, k, ef_search, queries, threads, build_threads, build_secs, build_cpu_util, build_dev_read_mib, build_dev_write_mib, build_page_reads_per_insert, build_hit_ratio, build_io_wait_frac, recall_at_k, p50_us, p95_us, p99_us, mean_us, qps_single, qps_concurrent, avg_visited, avg_distance_computations, search_dev_read_kib_per_query, search_page_reads_per_query, search_hit_ratio, cold_ef, cold_p50_us, cold_p99_us, cold_dev_read_kib_per_query, cold_page_reads_per_query, cold_hit_ratio, exact_p50_us, exact_qps, exact_dev_read_kib_per_query, disk_bytes, reload_ms, peak_rss_kb, build_profile, cpu_model`
 
-A run refuses to start if an existing `summary.csv` has a different column layout (for example one written by an older version); move it away or choose another `--out`.
+For a run that reused a kept index the build columns are empty, and for one without exact queries the `exact_*` columns are; `distribution` holds `file:<name>` for dataset files and `recall_at_k` the tie-counting recall when `--gt` is given. A run refuses to start if an existing `summary.csv` has a different column layout (for example one written by an older version); move it away or choose another `--out`.
 
 ### 16.6 Measurement rules
 

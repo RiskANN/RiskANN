@@ -6,6 +6,13 @@ All notable changes to RiskANN are recorded here. The format follows [Keep a Cha
 
 The storage work (backends, page cache, parallel build, I/O accounting) is recorded step by step, with measurements, in `AGENTS.md` ("Status of the plan").
 
+### Added: public dataset files and reusable indexes
+
+- `engine::datafile`: streaming readers for `.u8bin`, `.i8bin`, `.fbin` (a prefix downloaded with a range request works as is) and `.bvecs`, `.fvecs`; ground truth in big-ann format or `.ivecs` (+ `.fvecs` distances); big-ann-benchmarks' tie-aware recall.
+- `riskann-bench run --base FILE --query-file FILE [--gt FILE [--gt-dist FILE]] [--exact-queries N]`: builds from the first `--n` vectors of a file (read by a thread ahead of the build, dropped from the page cache behind it), measures recall against published ground truth (`recall_at_k` with ties, `recall_at_k_strict` without), and optionally checks exact search against it.
+- `--index DIR`: keeps the built collection with `bench-index.json`; a later run with the same options reuses it (search only), from any backend. Checked on BIGANN's first 1M vectors: built with io-uring + direct-io, searched with mmap, identical results.
+- Synthetic runs are unchanged (same recall, visit counts, out-degree and disk size; same CSV columns).
+
 ### Added: measurement environment and benchmark research
 
 - `scripts/hw-ryzen7435hs-micron512/bench-env.sh` (maintainer's laptop only): a cgroup v2 memory budget (16 GiB, swap off) without systemd or root, btrfs compression off for the work directory, and per-run records of cgroup peak memory, own vs whole-device disk I/O (foreign traffic), CPU time and CPU policy.
