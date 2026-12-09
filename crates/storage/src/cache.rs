@@ -15,9 +15,14 @@
 //!   more than once.
 //! * **Sharding.** Pages hash to independent mutex-protected shards. No lock
 //!   is held across a read miss; two readers may both load the same page and
-//!   the second copy is dropped. Writers hold `&mut` on the store, so a read
-//!   never races a write. Write-back of a dirty victim happens under its
-//!   shard lock; dirty pages only exist between a write and the next flush.
+//!   the second copy is dropped. Writes hold the shard lock for the whole
+//!   read-modify-write, so writes to different records may run concurrently
+//!   (parallel graph builds) and readers never see a half-written page.
+//! * **No stale installs.** A page loaded without the lock is installed only
+//!   if no page of its shard was written to disk meanwhile (per-shard
+//!   write-back generation); otherwise it is re-read. Without this, a read
+//!   miss racing a write and an eviction could reinstall an old copy and
+//!   lose the write.
 
 use crate::aligned::AlignedBuffer;
 use crate::block::{round_up, BlockFile, ReadRequest};
@@ -139,6 +144,8 @@ struct Shard {
     frames: Vec<Frame>,
     free: Vec<usize>,
     hand: usize,
+    /// Incremented whenever a page of this shard is written to its file.
+    writeback_gen: u64,
 }
 
 #[derive(Default)]
@@ -318,6 +325,7 @@ impl<F: BlockFile> CachedFiles<F> {
             let v = Self::pick_victim(shard);
             if shard.frames[v].dirty {
                 // On failure the victim stays cached and dirty.
+                shard.writeback_gen += 1;
                 self.write_frame(&shard.frames[v])?;
             }
             let old = std::mem::replace(&mut shard.frames[v], frame);
@@ -335,32 +343,50 @@ impl<F: BlockFile> CachedFiles<F> {
     pub(crate) fn read(&self, file: usize, offset: u64, out: &mut [u8]) -> Result<(), StorageError> {
         self.check_range(file, offset, out.len())?;
         for (page_no, in_page, n, pos) in self.parts(offset, out.len()) {
-            let out = &mut out[pos..pos + n];
-            let key = key(file, page_no);
-            let shard = self.shard(key);
-            {
+            self.read_part(file, page_no, in_page, &mut out[pos..pos + n])?;
+        }
+        Ok(())
+    }
+
+    fn read_part(&self, file: usize, page_no: u64, in_page: usize, out: &mut [u8]) -> Result<(), StorageError> {
+        let key = key(file, page_no);
+        let shard = self.shard(key);
+        let n = out.len();
+        loop {
+            let seen_gen = {
                 let mut s = lock(shard)?;
                 if let Some(&i) = s.map.get(&key) {
                     let frame = &mut s.frames[i];
                     frame.referenced = true;
                     out.copy_from_slice(&frame.buf[in_page..in_page + n]);
                     self.stats.hits.fetch_add(1, Relaxed);
-                    continue;
+                    return Ok(());
                 }
-            }
+                s.writeback_gen
+            };
             self.stats.misses.fetch_add(1, Relaxed);
             let buf = self.load_page(file, page_no)?;
-            out.copy_from_slice(&buf[in_page..in_page + n]);
             let mut s = lock(shard)?;
-            if !s.map.contains_key(&key) {
-                self.install(&mut s, key, buf, false)?;
+            if let Some(&i) = s.map.get(&key) {
+                // Someone installed it meanwhile; theirs may be newer.
+                let frame = &mut s.frames[i];
+                frame.referenced = true;
+                out.copy_from_slice(&frame.buf[in_page..in_page + n]);
+                return Ok(());
             }
+            if s.writeback_gen != seen_gen {
+                continue; // the file may have changed under our read
+            }
+            out.copy_from_slice(&buf[in_page..in_page + n]);
+            self.install(&mut s, key, buf, false)?;
+            return Ok(());
         }
-        Ok(())
     }
 
     /// Copies `data` to `offset` of `file`, in cache. Durable after `flush`.
-    pub(crate) fn write(&mut self, file: usize, offset: u64, data: &[u8]) -> Result<(), StorageError> {
+    /// Safe to call concurrently; writes to the same bytes interleave at
+    /// page granularity.
+    pub(crate) fn write(&self, file: usize, offset: u64, data: &[u8]) -> Result<(), StorageError> {
         self.check_range(file, offset, data.len())?;
         for (page_no, in_page, n, pos) in self.parts(offset, data.len()) {
             let key = key(file, page_no);
@@ -416,6 +442,23 @@ impl<F: BlockFile> CachedFiles<F> {
         if missing.is_empty() {
             return Ok(());
         }
+        // The bitmap is only a hint: confirm under the lock and remember each
+        // shard's write-back generation (see `read_part`).
+        let mut gens = Vec::with_capacity(missing.len());
+        missing.retain(|&p| {
+            let key = key(file, p);
+            match lock(self.shard(key)) {
+                Ok(s) if s.map.contains_key(&key) => false,
+                Ok(s) => {
+                    gens.push(s.writeback_gen);
+                    true
+                }
+                Err(_) => false, // a demand read will report the poisoned lock
+            }
+        });
+        if missing.is_empty() {
+            return Ok(());
+        }
         let mut bufs = missing
             .iter()
             .map(|_| AlignedBuffer::new(self.page, self.buf_align))
@@ -439,10 +482,11 @@ impl<F: BlockFile> CachedFiles<F> {
         // the I/O it saved is visible in `prefetched` and `pages_read`.
         self.stats.pages_read.fetch_add(missing.len() as u64, Relaxed);
         self.stats.prefetched.fetch_add(missing.len() as u64, Relaxed);
-        for (buf, p) in bufs.into_iter().zip(missing) {
+        for ((buf, p), seen_gen) in bufs.into_iter().zip(missing).zip(gens) {
             let key = key(file, p);
             let mut s = lock(self.shard(key))?;
-            if !s.map.contains_key(&key) {
+            // Skip stale or already-installed pages; a later read loads them.
+            if !s.map.contains_key(&key) && s.writeback_gen == seen_gen {
                 self.install(&mut s, key, buf, false)?;
             }
         }
@@ -481,6 +525,9 @@ impl<F: BlockFile> CachedFiles<F> {
                 end += 1;
             }
             let run = &dirty[start..end];
+            for &(_, _, si, _) in run {
+                guards[si].writeback_gen += 1;
+            }
             if run.len() == 1 {
                 let (_, _, si, fi) = run[0];
                 self.write_frame(&guards[si].frames[fi])?;
@@ -531,6 +578,7 @@ impl<F: BlockFile> CachedFiles<F> {
                 let (f, p) = split(k);
                 if f == file && p >= first {
                     if s.frames[fi].dirty {
+                        s.writeback_gen += 1;
                         self.write_frame(&s.frames[fi])?;
                     }
                     s.map.remove(&k);

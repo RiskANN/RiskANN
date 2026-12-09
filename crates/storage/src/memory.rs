@@ -21,13 +21,18 @@
 //!
 //! # Safety model
 //!
-//! All reads and writes go through checked byte ranges and safe slices
-//! (`bytemuck::try_cast_slice{,_mut}`). Writes require `&mut self`, so the
-//! borrow checker guarantees no reader holds a slice into a mapping while it
-//! is written or remapped. The only `unsafe` code is the call that creates a
-//! mapping; see [`map_file`].
+//! * `vectors.bin` is accessed through checked safe slices; writes require
+//!   `&mut self`, so no reader holds a slice while it is written or
+//!   remapped.
+//! * `graph.bin` is an [`MmapRaw`]: every adjacency list is copied in or
+//!   out of its bounds-checked byte range with raw copies, and no reference
+//!   into the mapping is ever created. This lets the parallel graph build
+//!   write different nodes' lists from different threads through `&self`
+//!   ([`DiskStore::write_edges_shared`], whose contract forbids concurrent
+//!   access to the *same* list). Remapping still requires `&mut self`.
+//! * Creating a mapping is the remaining `unsafe` call; see [`map_file`].
 
-use memmap2::MmapMut;
+use memmap2::{MmapMut, MmapRaw};
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::ops::Range;
@@ -139,7 +144,7 @@ pub struct DiskStore {
     vec_file: File,
     graph_file: File,
     vectors: MmapMut,
-    graph: MmapMut,
+    graph: MmapRaw,
     dim: usize,
     r: usize,
     capacity: u32,
@@ -198,6 +203,7 @@ impl DiskStore {
         graph
             .flush()
             .map_err(io_err(format!("flush {GRAPH_FILE}")))?;
+        let graph = MmapRaw::from(graph);
 
         Ok(Self {
             vec_file,
@@ -282,6 +288,7 @@ impl DiskStore {
                 .flush()
                 .map_err(io_err(format!("flush {GRAPH_FILE}")))?;
         }
+        let graph = MmapRaw::from(graph);
 
         let store = Self {
             vec_file,
@@ -375,9 +382,23 @@ impl DiskStore {
     /// Appends the adjacency list of `node_id` to `out` (does not clear it).
     pub fn read_edges_into(&self, node_id: u32, out: &mut Vec<u32>) -> Result<(), StorageError> {
         let range = self.slot(node_id, self.graph_stride, self.graph.len())?;
-        let raw: &[u32] = bytemuck::try_cast_slice(&self.graph[range])
-            .map_err(|e| StorageError::Corrupt(format!("unaligned graph slot {node_id}: {e:?}")))?;
-        out.extend(raw.iter().copied().take_while(|&e| e != EMPTY_EDGE));
+        let start = out.len();
+        out.resize(start + self.r, EMPTY_EDGE);
+        // SAFETY: `range` lies inside the mapping (checked by `slot`), which
+        // stays mapped while `&self` is held (remapping needs `&mut self`).
+        // The destination is a separate allocation of exactly
+        // `graph_stride` bytes. No reference into the mapping is created,
+        // and `write_edges_shared`'s contract forbids a concurrent write to
+        // this record.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self.graph.as_ptr().add(range.start),
+                out[start..].as_mut_ptr().cast::<u8>(),
+                self.graph_stride,
+            );
+        }
+        let used = out[start..].iter().position(|&e| e == EMPTY_EDGE).unwrap_or(self.r);
+        out.truncate(start + used);
         Ok(())
     }
 
@@ -391,6 +412,17 @@ impl DiskStore {
     /// Replaces the adjacency list of `node_id`. Rejects more than `r`
     /// edges, self-edges, duplicates and ids outside the capacity.
     pub fn write_edges(&mut self, node_id: u32, edges: &[u32]) -> Result<(), StorageError> {
+        // SAFETY: `&mut self` excludes every other access to the store.
+        unsafe { self.write_edges_shared(node_id, edges) }
+    }
+
+    /// [`DiskStore::write_edges`] through a shared reference, for parallel
+    /// graph builds.
+    ///
+    /// # Safety
+    /// While this runs, no other thread may read or write the adjacency
+    /// list of `node_id`. Other lists and the vectors may be accessed.
+    pub unsafe fn write_edges_shared(&self, node_id: u32, edges: &[u32]) -> Result<(), StorageError> {
         if edges.len() > self.r {
             return Err(StorageError::TooManyEdges {
                 count: edges.len(),
@@ -421,10 +453,19 @@ impl DiskStore {
             }
         }
         let range = self.slot(node_id, self.graph_stride, self.graph.len())?;
-        let dst: &mut [u32] = bytemuck::try_cast_slice_mut(&mut self.graph[range])
-            .map_err(|e| StorageError::Corrupt(format!("unaligned graph slot {node_id}: {e:?}")))?;
-        dst[..edges.len()].copy_from_slice(edges);
-        dst[edges.len()..].fill(EMPTY_EDGE);
+        let mut padded = vec![EMPTY_EDGE; self.r];
+        padded[..edges.len()].copy_from_slice(edges);
+        // SAFETY: `range` lies inside the mapping, which stays mapped while
+        // `&self` is held. No reference into the mapping exists (all graph
+        // access is by raw copy), and the caller guarantees no other thread
+        // touches this record during the call.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                padded.as_ptr().cast::<u8>(),
+                self.graph.as_mut_ptr().add(range.start),
+                self.graph_stride,
+            );
+        }
         Ok(())
     }
 
@@ -460,10 +501,19 @@ impl DiskStore {
 
         grow_mapping(&self.vec_file, &mut self.vectors, vec_len, VECTORS_FILE)?;
         let old_graph_bytes = self.graph.len();
-        grow_mapping(&self.graph_file, &mut self.graph, graph_len, GRAPH_FILE)?;
-        if old_graph_bytes <= self.graph.len() {
-            self.graph[old_graph_bytes..].fill(0xFF);
+        // Grow the graph through a temporary `MmapMut` (exclusive here) so
+        // the new slots can be filled with a safe slice.
+        let placeholder = MmapRaw::from(
+            MmapMut::map_anon(1).map_err(io_err(format!("placeholder for {GRAPH_FILE}")))?,
+        );
+        drop(std::mem::replace(&mut self.graph, placeholder));
+        let mut graph = map_file(&self.graph_file, GRAPH_FILE)?;
+        let grown = grow_mapping(&self.graph_file, &mut graph, graph_len, GRAPH_FILE);
+        if grown.is_ok() && old_graph_bytes <= graph.len() {
+            graph[old_graph_bytes..].fill(0xFF);
         }
+        self.graph = MmapRaw::from(graph);
+        grown?;
         self.capacity = new_capacity;
         self.flush()
     }
@@ -783,4 +833,34 @@ mod tests {
             .len();
         assert_eq!(glen, 8 * 8);
     }
+
+    #[test]
+    fn shared_edge_writes_from_many_threads_land_in_their_records() {
+        let dir = TempDir::new();
+        let cap = 4_000u32;
+        let s = DiskStore::create_new(dir.path(), 2, 4, cap).unwrap();
+        let edge = |id: u32, v: u32| vec![(id + 1 + v) % cap, (id + 2 + v) % cap];
+        std::thread::scope(|scope| {
+            for w in 0..4u32 {
+                let s = &s;
+                scope.spawn(move || {
+                    for v in 0..20 {
+                        for id in (w..cap).step_by(4) {
+                            // SAFETY: thread `w` alone owns ids with id % 4 == w.
+                            unsafe { s.write_edges_shared(id, &edge(id, v)).unwrap() };
+                            // Reading its own record is allowed by the contract.
+                            assert_eq!(s.read_edges(id).unwrap(), edge(id, v));
+                        }
+                    }
+                });
+            }
+        });
+        s.flush().unwrap();
+        drop(s);
+        let (s, _) = DiskStore::open_existing(dir.path(), 2, 4, cap).unwrap();
+        for id in 0..cap {
+            assert_eq!(s.read_edges(id).unwrap(), edge(id, 19));
+        }
+    }
+
 }

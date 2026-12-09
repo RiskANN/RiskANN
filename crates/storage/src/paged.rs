@@ -225,6 +225,14 @@ impl<F: BlockFile> PagedStore<F> {
     }
 
     pub fn write_edges(&mut self, node_id: u32, edges: &[u32]) -> Result<(), StorageError> {
+        self.write_edges_shared(node_id, edges)
+    }
+
+    /// [`Self::write_edges`] through a shared reference, for parallel graph
+    /// builds. The cache serialises page updates, so concurrent calls are
+    /// memory-safe; calls for the *same* node may interleave across a page
+    /// boundary, so callers give each node to one thread at a time.
+    pub fn write_edges_shared(&self, node_id: u32, edges: &[u32]) -> Result<(), StorageError> {
         let offset = self.validate_edges(node_id, edges)?;
         let mut padded = vec![EMPTY_EDGE; self.r];
         padded[..edges.len()].copy_from_slice(edges);

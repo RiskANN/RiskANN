@@ -45,6 +45,22 @@ pub trait StorageBackend: Send + Sync + Sized {
     fn prefetch_vectors(&self, _node_ids: &[u32]) -> Result<(), StorageError> { Ok(()) }
     /// Like [`StorageBackend::prefetch_vectors`], for adjacency lists.
     fn prefetch_edges(&self, _node_ids: &[u32]) -> Result<(), StorageError> { Ok(()) }
+
+    /// Whether [`StorageBackend::write_edges_shared`] is available (used by
+    /// the parallel graph build).
+    fn supports_shared_edge_writes(&self) -> bool { false }
+
+    /// Replaces `node_id`'s adjacency list through a shared reference, with
+    /// the same validation as [`StorageBackend::write_edges`].
+    ///
+    /// # Safety
+    /// While this call runs, no other thread may read or write the
+    /// adjacency list of `node_id`, and no thread may resize the store.
+    /// Other nodes' adjacency lists and all vectors may be accessed.
+    unsafe fn write_edges_shared(&self, node_id: u32, edges: &[u32]) -> Result<(), StorageError> {
+        let _ = (node_id, edges);
+        Err(StorageError::InvalidArgument("this storage backend does not support shared edge writes".into()))
+    }
 }
 
 #[cfg(feature = "mmap")]
@@ -76,6 +92,11 @@ impl StorageBackend for crate::memory::DiskStore {
     fn r(&self) -> usize { Self::r(self) }
     fn capacity(&self) -> u32 { Self::capacity(self) }
     fn disk_usage_bytes(&self) -> u64 { Self::disk_usage_bytes(self) }
+    fn supports_shared_edge_writes(&self) -> bool { true }
+    unsafe fn write_edges_shared(&self, node_id: u32, edges: &[u32]) -> Result<(), StorageError> {
+        // SAFETY: same contract as the trait method.
+        unsafe { Self::write_edges_shared(self, node_id, edges) }
+    }
 }
 
 #[cfg(feature = "disk")]
@@ -108,4 +129,9 @@ impl<F: crate::block::BlockFile> StorageBackend for crate::paged::PagedStore<F> 
     fn cache_stats(&self) -> Option<CacheStats> { Some(self.cache_stats()) }
     fn prefetch_vectors(&self, node_ids: &[u32]) -> Result<(), StorageError> { Self::prefetch_vectors(self, node_ids) }
     fn prefetch_edges(&self, node_ids: &[u32]) -> Result<(), StorageError> { Self::prefetch_edges(self, node_ids) }
+    fn supports_shared_edge_writes(&self) -> bool { true }
+    unsafe fn write_edges_shared(&self, node_id: u32, edges: &[u32]) -> Result<(), StorageError> {
+        // Internally synchronised; the trait's contract is stricter than needed.
+        Self::write_edges_shared(self, node_id, edges)
+    }
 }

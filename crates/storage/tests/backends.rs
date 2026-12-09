@@ -412,6 +412,57 @@ macro_rules! backend_suite {
                 assert!(s.prefetch_vectors(&[n]).is_err(), "out-of-range prefetch must be rejected");
             }
 
+            /// Parallel builds write different nodes from different threads
+            /// while others read. Records share pages, and a tiny cache forces
+            /// constant eviction, so a read miss that reinstalled an old copy
+            /// of a page would lose a write.
+            #[test]
+            fn concurrent_writers_and_readers_lose_no_updates() {
+                let dir = TempDir::new();
+                let (cap, writers, versions) = (2_000u32, 4u32, 40u32);
+                let s = create(dir.path(), 4, 4, cap).unwrap();
+                let edge = |id: u32, v: u32| vec![(id + 1 + v) % cap];
+                let done = std::sync::atomic::AtomicBool::new(false);
+                std::thread::scope(|scope| {
+                    for t in 0..2u64 {
+                        let (s, done) = (&s, &done);
+                        scope.spawn(move || {
+                            let mut rng = Rng::new(t + 7);
+                            let mut buf = Vec::new();
+                            while !done.load(Ordering::Relaxed) {
+                                buf.clear();
+                                s.read_edges_into(rng.below(cap as u64) as u32, &mut buf).unwrap();
+                            }
+                        });
+                    }
+                    let handles: Vec<_> = (0..writers)
+                        .map(|w| {
+                            let s = &s;
+                            scope.spawn(move || {
+                                for v in 0..versions {
+                                    for id in (w..cap).step_by(writers as usize) {
+                                        s.write_edges_shared(id, &edge(id, v)).unwrap();
+                                    }
+                                }
+                            })
+                        })
+                        .collect();
+                    for h in handles {
+                        h.join().unwrap();
+                    }
+                    done.store(true, Ordering::Relaxed);
+                });
+                for id in 0..cap {
+                    assert_eq!(s.read_edges(id).unwrap(), edge(id, versions - 1), "node {id} before reopen");
+                }
+                s.flush().unwrap();
+                drop(s);
+                let (s, _) = open(dir.path(), 4, 4, cap).unwrap();
+                for id in 0..cap {
+                    assert_eq!(s.read_edges(id).unwrap(), edge(id, versions - 1), "node {id} after reopen");
+                }
+            }
+
             #[test]
             fn concurrent_readers_see_consistent_records() {
                 let dir = TempDir::new();
