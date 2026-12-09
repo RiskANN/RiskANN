@@ -18,16 +18,22 @@
 //!   the second copy is dropped. Writes hold the shard lock for the whole
 //!   read-modify-write, so writes to different records may run concurrently
 //!   (parallel graph builds) and readers never see a half-written page.
+//! * **No I/O under a shard lock** (except in `flush`/`invalidate_from`).
+//!   Misses, for reads and writes alike, load the page unlocked. A dirty
+//!   victim is taken out of the shard as *in transit* and written back by
+//!   the evicting thread after it releases the lock; a miss on an in-transit
+//!   page waits for the write-back instead of reading the stale file.
 //! * **No stale installs.** A page loaded without the lock is installed only
-//!   if no page of its shard was written to disk meanwhile (per-shard
-//!   write-back generation); otherwise it is re-read. Without this, a read
-//!   miss racing a write and an eviction could reinstall an old copy and
-//!   lose the write.
+//!   if that page was not written to disk meanwhile (each shard logs its
+//!   recent write-backs, start and end); otherwise it is re-read. Without
+//!   this, a miss racing a write and an eviction could reinstall an old copy
+//!   and lose the write. The check is per page: a shard-wide counter made
+//!   unrelated evictions discard prefetched pages.
 
 use crate::aligned::AlignedBuffer;
 use crate::block::{round_up, BlockFile, ReadRequest};
 use crate::common::{CacheStats, StorageError};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -144,8 +150,66 @@ struct Shard {
     frames: Vec<Frame>,
     free: Vec<usize>,
     hand: usize,
-    /// Incremented whenever a page of this shard is written to its file.
-    writeback_gen: u64,
+    /// Sequence number of the latest entry in `wb_log`.
+    wb_seq: u64,
+    /// Recent write-backs `(sequence, page key)`, oldest first, at most
+    /// [`WB_LOG_LEN`] entries.
+    wb_log: VecDeque<(u64, u64)>,
+    /// Evicted dirty pages whose write-back is in progress.
+    transit: Vec<u64>,
+}
+
+/// Write-backs remembered per shard for [`Shard::written_since`].
+const WB_LOG_LEN: usize = 256;
+
+impl Shard {
+    /// Records that `key` is being (or was) written to its file.
+    fn note_writeback(&mut self, key: u64) {
+        self.wb_seq += 1;
+        self.wb_log.push_back((self.wb_seq, key));
+        if self.wb_log.len() > WB_LOG_LEN {
+            self.wb_log.pop_front();
+        }
+    }
+
+    /// Whether `key` may have been written to its file since sequence
+    /// `seen` (conservatively `true` if the log no longer reaches back).
+    fn written_since(&self, key: u64, seen: u64) -> bool {
+        if self.wb_seq == seen {
+            return false;
+        }
+        match self.wb_log.front() {
+            Some(&(oldest, _)) if oldest <= seen + 1 => {
+                self.wb_log.iter().rev().take_while(|&&(seq, _)| seq > seen).any(|&(_, k)| k == key)
+            }
+            _ => true,
+        }
+    }
+}
+
+/// A dirty page evicted under the lock, to be written back after it.
+#[must_use = "an evicted dirty page must be written back with `finish_eviction`"]
+struct Evicted {
+    key: u64,
+    buf: AlignedBuffer,
+}
+
+enum Lookup {
+    Hit(usize),
+    /// Being written back: wait and retry.
+    Busy,
+    /// Not cached; carries the shard's write-back sequence number.
+    Miss(u64),
+}
+
+fn lookup(shard: &Shard, key: u64) -> Lookup {
+    if let Some(&i) = shard.map.get(&key) {
+        Lookup::Hit(i)
+    } else if shard.transit.contains(&key) {
+        Lookup::Busy
+    } else {
+        Lookup::Miss(shard.wb_seq)
+    }
 }
 
 #[derive(Default)]
@@ -311,10 +375,13 @@ impl<F: BlockFile> CachedFiles<F> {
         }
     }
 
-    /// Puts `buf` in the shard as page `key`, evicting (and first writing
-    /// back, if dirty) a victim when the shard is full.
-    fn install(&self, shard: &mut Shard, key: u64, buf: AlignedBuffer, dirty: bool) -> Result<usize, StorageError> {
+    /// Puts `buf` in the shard as page `key`, evicting a victim when the
+    /// shard is full. A dirty victim is returned (and marked in transit);
+    /// the caller writes it back with [`Self::finish_eviction`] after
+    /// releasing the lock.
+    fn install(&self, shard: &mut Shard, key: u64, buf: AlignedBuffer, dirty: bool) -> (usize, Option<Evicted>) {
         let frame = Frame { key, buf, referenced: false, dirty };
+        let mut evicted = None;
         let idx = if let Some(i) = shard.free.pop() {
             shard.frames[i] = frame;
             i
@@ -323,20 +390,49 @@ impl<F: BlockFile> CachedFiles<F> {
             shard.frames.len() - 1
         } else {
             let v = Self::pick_victim(shard);
-            if shard.frames[v].dirty {
-                // On failure the victim stays cached and dirty.
-                shard.writeback_gen += 1;
-                self.write_frame(&shard.frames[v])?;
-            }
             let old = std::mem::replace(&mut shard.frames[v], frame);
             shard.map.remove(&old.key);
             self.mark(old.key, false);
             self.stats.evictions.fetch_add(1, Relaxed);
+            if old.dirty {
+                shard.transit.push(old.key);
+                shard.note_writeback(old.key);
+                evicted = Some(Evicted { key: old.key, buf: old.buf });
+            }
             v
         };
         shard.map.insert(key, idx);
         self.mark(key, true);
-        Ok(idx)
+        (idx, evicted)
+    }
+
+    /// Writes back a page evicted by [`Self::install`]; call without holding
+    /// its shard lock. On failure the page is put back, dirty, so its data
+    /// is never lost (the shard may then hold one frame over capacity).
+    fn finish_eviction(&self, evicted: Option<Evicted>) -> Result<(), StorageError> {
+        let Some(Evicted { key, buf }) = evicted else { return Ok(()) };
+        let (file, page_no) = split(key);
+        let t = Instant::now();
+        let result = self.files[file].write_at(&buf, page_no * self.page as u64, self.page_valid(file, page_no), self.lens[file]);
+        self.stats.write_wait_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+        let mut s = lock(self.shard(key))?;
+        s.transit.retain(|&k| k != key);
+        s.note_writeback(key); // loads that overlapped the write retry
+        match result {
+            Ok(()) => {
+                self.stats.pages_written.fetch_add(1, Relaxed);
+                self.stats.write_ios.fetch_add(1, Relaxed);
+                Ok(())
+            }
+            Err(e) => {
+                // Nobody can have installed `key` while it was in transit.
+                s.frames.push(Frame { key, buf, referenced: true, dirty: true });
+                let idx = s.frames.len() - 1;
+                s.map.insert(key, idx);
+                self.mark(key, true);
+                Err(e)
+            }
+        }
     }
 
     /// Copies `out.len()` bytes at `offset` of `file` into `out`.
@@ -352,34 +448,48 @@ impl<F: BlockFile> CachedFiles<F> {
         let key = key(file, page_no);
         let shard = self.shard(key);
         let n = out.len();
+        let copy_hit = |s: &mut Shard, i: usize, out: &mut [u8]| {
+            let frame = &mut s.frames[i];
+            frame.referenced = true;
+            out.copy_from_slice(&frame.buf[in_page..in_page + n]);
+        };
         loop {
             let seen_gen = {
                 let mut s = lock(shard)?;
-                if let Some(&i) = s.map.get(&key) {
-                    let frame = &mut s.frames[i];
-                    frame.referenced = true;
-                    out.copy_from_slice(&frame.buf[in_page..in_page + n]);
-                    self.stats.hits.fetch_add(1, Relaxed);
-                    return Ok(());
+                match lookup(&s, key) {
+                    Lookup::Hit(i) => {
+                        copy_hit(&mut s, i, out);
+                        self.stats.hits.fetch_add(1, Relaxed);
+                        return Ok(());
+                    }
+                    Lookup::Busy => None,
+                    Lookup::Miss(g) => Some(g),
                 }
-                s.writeback_gen
+            };
+            let Some(seen_gen) = seen_gen else {
+                std::thread::yield_now();
+                continue;
             };
             self.stats.misses.fetch_add(1, Relaxed);
             let buf = self.load_page(file, page_no)?;
-            let mut s = lock(shard)?;
-            if let Some(&i) = s.map.get(&key) {
-                // Someone installed it meanwhile; theirs may be newer.
-                let frame = &mut s.frames[i];
-                frame.referenced = true;
-                out.copy_from_slice(&frame.buf[in_page..in_page + n]);
-                return Ok(());
-            }
-            if s.writeback_gen != seen_gen {
-                continue; // the file may have changed under our read
-            }
-            out.copy_from_slice(&buf[in_page..in_page + n]);
-            self.install(&mut s, key, buf, false)?;
-            return Ok(());
+            let evicted = {
+                let mut s = lock(shard)?;
+                match lookup(&s, key) {
+                    // Someone installed it meanwhile; theirs may be newer.
+                    Lookup::Hit(i) => {
+                        copy_hit(&mut s, i, out);
+                        return Ok(());
+                    }
+                    Lookup::Busy => continue,
+                    // The file may have changed under our read.
+                    Lookup::Miss(_) if s.written_since(key, seen_gen) => continue,
+                    Lookup::Miss(_) => {
+                        out.copy_from_slice(&buf[in_page..in_page + n]);
+                        self.install(&mut s, key, buf, false).1
+                    }
+                }
+            };
+            return self.finish_eviction(evicted);
         }
     }
 
@@ -389,31 +499,70 @@ impl<F: BlockFile> CachedFiles<F> {
     pub(crate) fn write(&self, file: usize, offset: u64, data: &[u8]) -> Result<(), StorageError> {
         self.check_range(file, offset, data.len())?;
         for (page_no, in_page, n, pos) in self.parts(offset, data.len()) {
-            let key = key(file, page_no);
-            let mut s = lock(self.shard(key))?;
-            let idx = match s.map.get(&key) {
-                Some(&i) => {
-                    self.stats.hits.fetch_add(1, Relaxed);
-                    i
-                }
-                None => {
-                    self.stats.misses.fetch_add(1, Relaxed);
-                    // A write covering the page's whole valid range needs no
-                    // read; otherwise fetch the bytes it must preserve.
-                    let buf = if in_page == 0 && n == self.page_valid(file, page_no) {
-                        AlignedBuffer::new(self.page, self.buf_align)?
-                    } else {
-                        self.load_page(file, page_no)?
-                    };
-                    self.install(&mut s, key, buf, true)?
-                }
-            };
-            let frame = &mut s.frames[idx];
-            frame.buf[in_page..in_page + n].copy_from_slice(&data[pos..pos + n]);
-            frame.dirty = true;
-            frame.referenced = true;
+            self.write_part(file, page_no, in_page, &data[pos..pos + n])?;
         }
         Ok(())
+    }
+
+    fn write_part(&self, file: usize, page_no: u64, in_page: usize, data: &[u8]) -> Result<(), StorageError> {
+        let key = key(file, page_no);
+        let shard = self.shard(key);
+        let n = data.len();
+        let modify = |s: &mut Shard, i: usize| {
+            let frame = &mut s.frames[i];
+            frame.buf[in_page..in_page + n].copy_from_slice(data);
+            frame.dirty = true;
+            frame.referenced = true;
+        };
+        // A write covering the page's whole valid range needs no read.
+        let whole_page = in_page == 0 && n == self.page_valid(file, page_no);
+        loop {
+            let seen_gen = {
+                let mut s = lock(shard)?;
+                match lookup(&s, key) {
+                    Lookup::Hit(i) => {
+                        modify(&mut s, i);
+                        self.stats.hits.fetch_add(1, Relaxed);
+                        return Ok(());
+                    }
+                    Lookup::Busy => None,
+                    Lookup::Miss(g) => {
+                        self.stats.misses.fetch_add(1, Relaxed);
+                        if whole_page {
+                            let (i, evicted) =
+                                self.install(&mut s, key, AlignedBuffer::new(self.page, self.buf_align)?, true);
+                            modify(&mut s, i);
+                            drop(s);
+                            return self.finish_eviction(evicted);
+                        }
+                        Some(g)
+                    }
+                }
+            };
+            let Some(seen_gen) = seen_gen else {
+                std::thread::yield_now();
+                continue;
+            };
+            // Fetch the bytes the write must preserve, without the lock.
+            let buf = self.load_page(file, page_no)?;
+            let evicted = {
+                let mut s = lock(shard)?;
+                match lookup(&s, key) {
+                    Lookup::Hit(i) => {
+                        modify(&mut s, i);
+                        return Ok(());
+                    }
+                    Lookup::Busy => continue,
+                    Lookup::Miss(_) if s.written_since(key, seen_gen) => continue,
+                    Lookup::Miss(_) => {
+                        let (i, evicted) = self.install(&mut s, key, buf, true);
+                        modify(&mut s, i);
+                        evicted
+                    }
+                }
+            };
+            return self.finish_eviction(evicted);
+        }
     }
 
     /// Loads every page overlapping `ranges` that is not cached, submitting
@@ -447,13 +596,14 @@ impl<F: BlockFile> CachedFiles<F> {
         let mut gens = Vec::with_capacity(missing.len());
         missing.retain(|&p| {
             let key = key(file, p);
-            match lock(self.shard(key)) {
-                Ok(s) if s.map.contains_key(&key) => false,
-                Ok(s) => {
-                    gens.push(s.writeback_gen);
+            match lock(self.shard(key)).as_deref().map(|s| lookup(s, key)) {
+                Ok(Lookup::Miss(g)) => {
+                    gens.push(g);
                     true
                 }
-                Err(_) => false, // a demand read will report the poisoned lock
+                // Cached, in transit (a demand read will wait), or a
+                // poisoned lock (a demand read will report it).
+                _ => false,
             }
         });
         if missing.is_empty() {
@@ -484,11 +634,16 @@ impl<F: BlockFile> CachedFiles<F> {
         self.stats.prefetched.fetch_add(missing.len() as u64, Relaxed);
         for ((buf, p), seen_gen) in bufs.into_iter().zip(missing).zip(gens) {
             let key = key(file, p);
-            let mut s = lock(self.shard(key))?;
-            // Skip stale or already-installed pages; a later read loads them.
-            if !s.map.contains_key(&key) && s.writeback_gen == seen_gen {
-                self.install(&mut s, key, buf, false)?;
-            }
+            let evicted = {
+                let mut s = lock(self.shard(key))?;
+                // Skip stale, in-transit or already-installed pages; a later
+                // read loads them.
+                match lookup(&s, key) {
+                    Lookup::Miss(_) if !s.written_since(key, seen_gen) => self.install(&mut s, key, buf, false).1,
+                    _ => None,
+                }
+            };
+            self.finish_eviction(evicted)?;
         }
         Ok(())
     }
@@ -498,7 +653,16 @@ impl<F: BlockFile> CachedFiles<F> {
     pub(crate) fn write_back(&self) -> Result<(), StorageError> {
         // Shards are always locked in index order here and readers hold at
         // most one lock, so this cannot deadlock.
-        let mut guards = self.shards.iter().map(lock).collect::<Result<Vec<_>, _>>()?;
+        let mut guards = loop {
+            let guards = self.shards.iter().map(lock).collect::<Result<Vec<_>, _>>()?;
+            // Evictions in flight hold the only copy of their page; wait so
+            // that a following sync covers them.
+            if guards.iter().all(|g| g.transit.is_empty()) {
+                break guards;
+            }
+            drop(guards);
+            std::thread::yield_now();
+        };
         let mut dirty: Vec<(usize, u64, usize, usize)> = Vec::new(); // (file, page, shard, frame)
         for (si, g) in guards.iter().enumerate() {
             for (fi, f) in g.frames.iter().enumerate() {
@@ -525,8 +689,8 @@ impl<F: BlockFile> CachedFiles<F> {
                 end += 1;
             }
             let run = &dirty[start..end];
-            for &(_, _, si, _) in run {
-                guards[si].writeback_gen += 1;
+            for &(f, p, si, _) in run {
+                guards[si].note_writeback(key(f, p));
             }
             if run.len() == 1 {
                 let (_, _, si, fi) = run[0];
@@ -578,7 +742,7 @@ impl<F: BlockFile> CachedFiles<F> {
                 let (f, p) = split(k);
                 if f == file && p >= first {
                     if s.frames[fi].dirty {
-                        s.writeback_gen += 1;
+                        s.note_writeback(k);
                         self.write_frame(&s.frames[fi])?;
                     }
                     s.map.remove(&k);
@@ -692,7 +856,7 @@ mod tests {
 
     #[test]
     fn full_page_writes_skip_the_read_and_flush_coalesces() {
-        let (_d, mut c) = setup(32);
+        let (_d, c) = setup(32);
         for p in 0..16u64 {
             c.write(GRAPH, p * 4096, &page_bytes(p as u8)).unwrap();
         }
@@ -709,7 +873,7 @@ mod tests {
 
     #[test]
     fn partial_write_preserves_the_rest_of_the_page() {
-        let (_d, mut c) = setup(2);
+        let (_d, c) = setup(2);
         c.write(VEC, 0, &page_bytes(7)).unwrap();
         c.flush().unwrap();
         // Evict page 0, then patch 4 bytes of it. Its reference bit (set by
@@ -744,7 +908,7 @@ mod tests {
 
     #[test]
     fn dirty_victims_are_written_before_reuse() {
-        let (_d, mut c) = setup(1);
+        let (_d, c) = setup(1);
         c.write(VEC, 0, &page_bytes(1)).unwrap();
         c.write(VEC, 4096, &page_bytes(2)).unwrap(); // evicts dirty page 0
         assert_eq!(c.stats().evictions, 1);
@@ -768,6 +932,21 @@ mod tests {
         c.set_len(VEC, 200 * 4096).unwrap();
         c.prefetch(VEC, [(150 * 4096, 8)]).unwrap();
         assert!(c.maybe_cached(VEC, 150));
+    }
+
+    #[test]
+    fn writeback_log_is_per_page_and_conservative_when_full() {
+        let mut s = Shard::default();
+        let seen = s.wb_seq;
+        s.note_writeback(key(VEC, 1));
+        assert!(s.written_since(key(VEC, 1), seen));
+        assert!(!s.written_since(key(VEC, 2), seen), "an unrelated page must not count");
+        assert!(!s.written_since(key(VEC, 1), s.wb_seq));
+        let seen = s.wb_seq;
+        for p in 10..10 + WB_LOG_LEN as u64 + 1 {
+            s.note_writeback(key(VEC, p));
+        }
+        assert!(s.written_since(key(VEC, 2), seen), "log wrapped: must assume written");
     }
 
     #[test]

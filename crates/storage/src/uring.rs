@@ -4,6 +4,9 @@
 //! reads ([`PagedStore::read_vectors_batch`] and friends, and cache
 //! prefetches) are submitted together, up to the configured queue depth.
 //! With the `direct-io` feature the files are opened with `O_DIRECT`.
+//!
+//! Each file has a pool of rings (one per core, at most [`MAX_RINGS`]), so
+//! threads do not queue behind one ring while it waits for the device.
 
 use crate::block::{label_of, round_up, transfer_loop, write_aligned_tail, BlockFile, IoOptions, ReadRequest};
 use crate::cache::CacheConfig;
@@ -16,9 +19,18 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Mutex, MutexGuard, TryLockError};
+
+static NEXT_RING_SLOT: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    /// Spreads threads over a file's rings.
+    static RING_SLOT: usize = NEXT_RING_SLOT.fetch_add(1, Ordering::Relaxed);
+}
 
 const DEFAULT_QUEUE_DEPTH: usize = 8;
+/// Most io_uring instances per file.
+pub const MAX_RINGS: usize = 64;
 const DEFAULT_BATCH_SIZE: usize = 8;
 
 /// Runtime tuning for the io_uring backend.
@@ -82,9 +94,9 @@ impl IoUringConfig {
     }
 }
 
-/// A storage file with its own io_uring instance.
+/// A storage file with its own pool of io_uring instances.
 pub struct UringFile {
-    ring: Mutex<IoUring>,
+    rings: Box<[Mutex<IoUring>]>,
     /// Set when a submission failed with entries possibly left in the
     /// submission queue: the ring is never submitted to again.
     broken: AtomicBool,
@@ -112,15 +124,26 @@ fn retryable(e: &io::Error) -> bool {
 }
 
 impl UringFile {
+    /// A ring for the calling thread: its own slot if free, else the next
+    /// free one, else it waits for its own slot.
     fn lock(&self) -> Result<MutexGuard<'_, IoUring>, StorageError> {
         if self.broken.load(Ordering::Acquire) {
             return Err(io_err(format!("use io_uring for {}", self.label))(io::Error::other(
                 "io_uring instance is unusable after an earlier submission failure",
             )));
         }
-        self.ring.lock().map_err(|_| {
-            io_err(format!("lock io_uring for {}", self.label))(io::Error::other("io_uring mutex was poisoned"))
-        })
+        let poisoned =
+            || io_err(format!("lock io_uring for {}", self.label))(io::Error::other("io_uring mutex was poisoned"));
+        let n = self.rings.len();
+        let home = RING_SLOT.with(|slot| *slot) % n;
+        for i in 0..n {
+            match self.rings[(home + i) % n].try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::WouldBlock) => continue,
+                Err(TryLockError::Poisoned(_)) => return Err(poisoned()),
+            }
+        }
+        self.rings[home].lock().map_err(|_| poisoned())
     }
 
     /// Submits `ops` (at most the queue depth) and returns each raw result
@@ -241,7 +264,12 @@ impl BlockFile for UringFile {
 
     fn open(path: &Path, create_new: bool, config: &IoUringConfig) -> Result<Self, StorageError> {
         let entries = u32::try_from(config.queue_depth).map_err(|_| StorageError::Overflow("io_uring queue depth"))?;
-        let ring = IoUring::new(entries).map_err(io_err("create io_uring instance".into()))?;
+        let count = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, MAX_RINGS);
+        let rings = (0..count)
+            .map(|_| IoUring::new(entries).map(Mutex::new))
+            .collect::<io::Result<Vec<_>>>()
+            .map_err(io_err("create io_uring instance".into()))?
+            .into_boxed_slice();
         let mut options = OpenOptions::new();
         options.read(true).write(true);
         if create_new {
@@ -262,7 +290,7 @@ impl BlockFile for UringFile {
         #[cfg(not(all(feature = "direct-io", target_os = "linux")))]
         let (offset_alignment, memory_alignment) = (1, std::mem::align_of::<usize>());
         Ok(Self {
-            ring: Mutex::new(ring),
+            rings,
             broken: AtomicBool::new(false),
             file,
             label: label_of(path),
