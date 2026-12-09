@@ -34,7 +34,8 @@ reverted on its own.
 | 8. Remove the server, web console and server-only engine code | `096a2dd` | Benchmark only; seeded runs give identical recall, visit and distance counts, out-degree and disk size (`--build-threads` 1 and 8) |
 | 9. Bench environment script for the maintainer's machine | `dfd264c` | cgroup memory limit, device-wide vs own I/O, cgroup peak memory; found btrfs compression skewing backends (see "Bench environment") |
 | 10. Dataset files, published ground truth, kept and reused indexes | `b941858` | BIGANN first 1M (u8, 128-d): built with io-uring + direct-io, searched again with mmap from the kept index: identical recall and visit counts, nothing written; synthetic results unchanged |
-| 11. Unattended BIGANN suite: `make`, reports, variation | (this commit) | `make smoke` (1M, 5 backends, 16G and 1G): exact search = TEXMEX ground truth (1.0000), recall identical on all backends; found and fixed an unfair cache size for direct-io under small budgets |
+| 11. Unattended BIGANN suite: `make`, reports, variation | `c7dbe81` | `make smoke` (1M, 5 backends, 16G and 1G): exact search = TEXMEX ground truth (1.0000), recall identical on all backends; found and fixed an unfair cache size for direct-io under small budgets |
+| 12. Suite hardening for unattended runs | (this commit) | Opening an index measured at 208 B/vector (10M) → cache formula and a memory pre-flight; scripts run from snapshots; big-ann 10M ground truth = exact search (1.0000); default `SIZES=50M` |
 
 The original problem and its measurement: with `O_DIRECT`, every 128–256 byte
 record access was a 4 KiB transfer, every write a 4 KiB read-modify-write, and
@@ -199,7 +200,7 @@ big-ann ground truth `bigann-10M`, `bigann-100M`, and the TEXMEX tarball
 
 | Target | What it does |
 |---|---|
-| `make` | For each size in `SIZES` (default `50M 100M`): build the index once with `BUILD_BACKEND` under `BUILD_MEM` (22G) unless kept, check exact search against the ground truth (`EXACT_QUERIES`), then search it with every backend in `BACKENDS` under every budget in `BUDGETS` (default `16G`), `RUNS` times; report |
+| `make` | For each size in `SIZES` (default `50M`; 100M cannot run under 16 GiB until open item 4): build the index once with `BUILD_BACKEND` under `BUILD_MEM` (22G) unless kept, check exact search against the ground truth (`EXACT_QUERIES`), then search it with every backend in `BACKENDS` under every budget in `BUDGETS` (default `16G`), `RUNS` times; report |
 | `make search` | Search runs only on kept indexes (repeat for variation) |
 | `make indexes` | Builds only |
 | `make builds` | Every backend builds its own index under the first budget (build comparison) |
@@ -211,13 +212,22 @@ big-ann ground truth `bigann-10M`, `bigann-100M`, and the TEXMEX tarball
   = the budget (per-run child cgroup, swap off), after `bench-env.sh
   drop-cache` evicts the index files from the page cache, so every run
   starts cold and no run inherits another's cache.
-- File backends get `--cache-mb` = budget − 124 B × n (id maps) − 16 B × n
-  (metadata read on open) − ground-truth file size − queries − 256 MiB,
-  capped at 1.1 × the index, at least 64 MiB, so the direct-io backends
+- File backends get `--cache-mb` = budget − 210 B × n (id maps plus the
+  transient of reading `metadata.json` on open; **measured peak 208 B per
+  vector** opening the 10M index with a 64 MiB cache) − ground-truth file
+  size − queries − 256 MiB, capped at 1.1 × the index, at least 64 MiB, so the direct-io backends
   can use the same memory mmap gets for pages. mmap is bounded by the
   cgroup limit alone; the buffered backends keep their cache **and** kernel
   page cache within the same limit (double caching is part of what they
   are). At 16G: 50M → 9.2 GiB cache, 100M → 2.7 GiB (id maps take 11.5 GiB).
+- Pre-flight: a size and budget whose fixed memory leaves less than
+  256 MiB of cache is skipped at once (`skipped.txt`, report), instead of
+  being OOM-killed hours into a run. 100M needs ~20 GiB to open, so it is
+  skipped under 16G and would build with only ~1.8 GiB of cache under 22G.
+- The suite runs `bench-env.sh` and the report from copies in
+  `results/<run>/scripts/`, and its own top level is parsed before it
+  runs: editing a script during a run once broke the end of a 74-min run
+  (bash reads scripts lazily; the outputs were already written).
 - Smoke test (1M, 2026-12-09, desktop running, 10M build in parallel):
   a fixed 1 GiB headroom left direct-io a 256 MiB cache under a 1G budget
   while mmap used ~780 MiB for pages (p50 at `ef` 32: 27 ms; with the
@@ -377,6 +387,10 @@ scan (all queries per pass over the base) and store it.
   *published* ground-truth file on real data (BIGANN has none at 1M on
   big-ann; the TEXMEX tarball with 1M…1B ground truth downloads at
   ~15 KiB/s, ~9 h; the 10M prefix with big-ann GT is a 1.28 GB download).
+- **Id maps block 100M under 16 GiB** (step 11): opening an index peaks at
+  ~208 B per vector (10M measured: 124 B of id maps plus the transient of
+  parsing `metadata.json`, whose `Vec` grows by doubling), i.e. ~20 GB at
+  100M. Open item 4 is now the gate for 100M.
 - `exact_search` is single-threaded: 215 ms per query at 1M × 128 (BIGANN,
   io-uring + direct-io, data cached; 94 ms with mmap), so exact ground truth
   is impractical beyond a few million vectors; use published GT.
@@ -394,6 +408,15 @@ scan (all queries per pass over the base) and store it.
 - Fixed in step 6: each cached page cost two pages of RAM (one
   `alloc_zeroed(4096, align 4096)` per page, placed 8 KiB apart by glibc;
   16 384 pages → 128 MiB RSS), and misses/evictions churned the heap.
+
+**BIGANN 10M check** (`results/20261209-194025-10M-check/`, io-uring +
+direct-io, `--cache-mb 8192`, desktop running and a 1M smoke run in
+parallel for part of it): build 69 min (4162 s, 10.6 cores busy), exact
+search = big-ann `bigann-10M` ground truth (1.0000 on 20 queries),
+Recall@10 0.701 / 0.803 / 0.880 / 0.932 at `ef_search` 16 / 32 / 64 / 128
+over all 10K queries (R 32, `l_build` 64). Build time at 50M is unknown;
+CPU-bound scaling from this suggests 6 h or more, longer once the index
+exceeds the build cache.
 
 **First real dataset** (BIGANN first 1M, u8 → f32, 128-d, L2, R 32,
 `l_build` 64, 64 entry points, 16 build threads, `--cache-mb 1024` so the
@@ -436,7 +459,8 @@ flight (50k, 8 MiB cache, 16 threads: pool peak 14–15 MiB).
    (see blockers), and an i8 or f32 set when one is downloaded.
 3. **Standard metrics** listed above: batch QPS best-of-N at all threads,
    p99.9, QPS/latency at recall 0.9/0.95.
-4. **Bounded per-vector engine memory** (124 B per vector, see above):
+4. **Bounded per-vector engine memory** (124 B per vector at rest, ~208 B
+   while opening; blocks 100M under 16 GiB, see above):
    e.g. implicit dense ids (external id = index) for numeric
    datasets, or an on-disk id map.
 5. **Parallelise entry-point selection** (`select_entry_points` scans all

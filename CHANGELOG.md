@@ -6,6 +6,12 @@ All notable changes to RiskANN are recorded here. The format follows [Keep a Cha
 
 The storage work (backends, page cache, parallel build, I/O accounting) is recorded step by step, with measurements, in `AGENTS.md` ("Status of the plan").
 
+### Changed: suite hardened for unattended runs
+
+- Memory: opening an index peaks at ~208 B per vector (measured at 10M), not 140; the cache formula uses 210 B, and a pre-flight skips sizes and budgets that cannot fit (100M under 16 GiB needs ~20 GiB for ids alone), recording them in `skipped.txt` and the report. Default `SIZES` is `50M`.
+- The suite runs `bench-env.sh` and the report from copies in the results directory, and every script parses its top level before running, so edits during a run cannot affect it.
+- Checked: big-ann's `bigann-10M` ground truth agrees with exact search on the 10M index (1.0000).
+
 ### Added: unattended BIGANN suite (`make`)
 
 - Root `Makefile` + `scripts/bench-suite.sh`: per size, build (or reuse) one index, check exact search against the published ground truth, search it with every backend under every memory budget (own cgroup per run, index evicted from the page cache before each), repeat `RUNS` times; results with all JSON, environment records, logs and `report.md` under `results/<date-time>-<target>/`. Targets for search-only repeats, builds per backend, reports, variation across runs, a 1M smoke test, status and cleanup.

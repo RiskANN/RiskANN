@@ -28,7 +28,9 @@ HW ?= scripts/hw-ryzen7435hs-micron512
 include $(HW)/bench.mk
 
 # Dataset sizes (BIGANN prefixes; ground truth from big-ann or TEXMEX).
-SIZES ?= 50M 100M
+# 100M needs ~20 GiB just to open (ids, 210 B per vector) until open item 4
+# is done; the suite skips sizes and budgets that cannot fit.
+SIZES ?= 50M
 # Backends searched; their binaries are target/bench/<backend>/.
 BACKENDS ?= mmap buffered direct-io io-uring io-uring-direct-io
 # Backend that builds the index for `make` / `make indexes`.

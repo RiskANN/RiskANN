@@ -25,7 +25,9 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DIM=128              # BIGANN
 GRAPH_BYTES=$((R * 4))
-IDMAP_BYTES=124      # engine id maps per vector (measured, AGENTS.md)
+# Engine memory per vector besides the cache: id maps (124 B) plus the
+# transient of reading metadata.json on open; measured peak 208 B at 10M.
+OPEN_BYTES=210
 
 say() { echo "[suite $(date +%H:%M:%S)] $*" | tee -a "${SUITE_LOG:-/dev/null}" >&2; }
 die() { say "ERROR: $*"; exit 1; }
@@ -77,15 +79,30 @@ gt_bytes() {
     echo "$total"
 }
 
+# Memory the bench needs besides the page cache: id maps and the transient
+# of opening the index, ground truth, queries, 256 MiB for code and buffers.
+fixed_bytes() {
+    echo $(( $(count_of "$1") * OPEN_BYTES + $(gt_bytes "$1") + QUERIES * DIM * 4 + (256 << 20) ))
+}
+
+# Fails (message on stderr) if a size cannot run under a memory limit at all:
+# its ids and fixed overhead leave less than 256 MiB for caching.
+fits_budget() {
+    local size=$1 mem=$2 fixed
+    fixed=$(fixed_bytes "$size")
+    if [ $(( fixed + (256 << 20) )) -gt "$mem" ]; then
+        say "SKIP $size under $(( mem >> 20 )) MiB: the engine needs ~$(( fixed >> 20 )) MiB for ids and fixed overhead alone (210 B per vector, open item 4)"
+        return 1
+    fi
+}
+
 # Page-cache budget for the file backends under a memory limit: the limit
-# minus everything else the bench holds (id maps, the metadata read on open,
-# ground truth, queries, a 256 MiB margin for code, stacks and buffers), so
-# that the direct-io backends can use the same memory as mmap's page cache.
-# Capped at 1.1 x the index; at least 64 MiB.
+# minus everything else the bench holds, so that the direct-io backends can
+# use the same memory as mmap's page cache. Capped at 1.1 x the index; at
+# least 64 MiB.
 cache_mb_for() {
-    local size=$1 mem=$2 n cache idx
-    n=$(count_of "$size")
-    cache=$(( mem - n * IDMAP_BYTES - n * 16 - $(gt_bytes "$size") - QUERIES * DIM * 4 - (256 << 20) ))
+    local size=$1 mem=$2 cache idx
+    cache=$(( mem - $(fixed_bytes "$size") ))
     idx=$(index_bytes "$size")
     [ "$cache" -gt $(( idx + idx / 10 )) ] && cache=$(( idx + idx / 10 ))
     cache=$(( cache >> 20 ))
@@ -122,6 +139,14 @@ new_results() {
             echo "$v: ${!v}"
         done
     } > "$RES/meta.txt"
+    # Run the rest from copies of the scripts in the results directory, so
+    # editing or updating the checkout during a long run cannot affect it
+    # (bash reads scripts while running them).
+    mkdir -p "$RES/scripts"
+    cp "$ENV_SCRIPT" "$RES/scripts/bench-env.sh"
+    cp "$ROOT/scripts/bench-report.py" "$RES/scripts/bench-report.py"
+    ENV_SCRIPT="$RES/scripts/bench-env.sh"
+    REPORT_SCRIPT="$RES/scripts/bench-report.py"
     "$ENV_SCRIPT" check > "$RES/env-check.txt" 2>&1 || true
     ln -sfn "$(basename "$RES")" "$RESULTS_ROOT/latest"
     say "results in $RES"
@@ -177,6 +202,7 @@ data_args() {  # size -> common dataset arguments
 build_index() {
     local s=$1 dir cache
     dir=$(index_dir "$s")
+    fits_budget "$s" "$(bytes_of "$BUILD_MEM")" || { echo "${s}_build (memory)" >> "$RES/skipped.txt"; return 1; }
     [ -d "$dir" ] || ensure_space "$s"
     cache=$(cache_mb_for "$s" "$(bytes_of "$BUILD_MEM")")
     # shellcheck disable=SC2046
@@ -190,6 +216,7 @@ search_size() {
     dir=$(index_dir "$s")
     [ -d "$dir" ] || { say "no kept index for $s; skipping its searches (run make or make indexes)"; FAILURES=$((FAILURES + 1)); return 0; }
     for mem in $BUDGETS; do
+        fits_budget "$s" "$(bytes_of "$mem")" || { echo "${s}_${mem} (memory)" >> "$RES/skipped.txt"; continue; }
         cache=$(cache_mb_for "$s" "$(bytes_of "$mem")")
         for rep in $(seq 1 "$RUNS"); do
             for backend in $BACKENDS; do
@@ -206,6 +233,7 @@ search_size() {
 builds_size() {
     local s=$1 mem backend dir cache
     mem=${BUDGETS%% *}
+    fits_budget "$s" "$(bytes_of "$mem")" || { echo "${s}_builds_${mem} (memory)" >> "$RES/skipped.txt"; return 0; }
     cache=$(cache_mb_for "$s" "$(bytes_of "$mem")")
     for backend in $BACKENDS; do
         dir="$WORK/suite-build-$s-$backend"
@@ -232,7 +260,8 @@ check_inputs() {
 
 finish() {
     "$ENV_SCRIPT" teardown > /dev/null 2>&1 || true
-    python3 -I "$ROOT/scripts/bench-report.py" "$RES" > /dev/null || say "report failed"
+    python3 -I "${REPORT_SCRIPT:-$ROOT/scripts/bench-report.py}" "$RES" > /dev/null || say "report failed"
+    [ -f "$RES/skipped.txt" ] && say "skipped (not enough memory): $(tr '\n' ' ' < "$RES/skipped.txt")"
     say "report: $RES/report.md"
     if [ "$FAILURES" -gt 0 ]; then
         say "$FAILURES run(s) failed: $RES/failures.txt"
@@ -241,6 +270,7 @@ finish() {
     say "all runs finished"
 }
 
+main() {
 cmd=${1:-}
 case $cmd in
     binaries)
@@ -287,3 +317,7 @@ case $cmd in
         exit 2
         ;;
 esac
+}
+
+# Parsed completely before it runs: edits to this file cannot affect a run.
+{ main "$@"; exit $?; }

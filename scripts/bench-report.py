@@ -107,6 +107,9 @@ def report(res):
     check = res / "env-check.txt"
     if check.exists():
         lines += ["Environment check before the runs:", "", "```", check.read_text().strip(), "```", ""]
+    skipped = res / "skipped.txt"
+    if skipped.exists():
+        lines += ["**Skipped (not enough memory under the budget):** " + "; ".join(skipped.read_text().strip().splitlines()), ""]
     failures = res / "failures.txt"
     if failures.exists():
         lines += ["**Failed runs:** " + ", ".join(failures.read_text().split()), ""]

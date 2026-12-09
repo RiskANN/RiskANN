@@ -324,6 +324,8 @@ EOF
     return $rc
 }
 
+# Parsed completely before it runs: edits to this file cannot affect a run.
+{
 case ${1:-} in
     setup) cmd_setup ;;
     check) cmd_check ;;
@@ -333,3 +335,5 @@ case ${1:-} in
     drop-cache) shift; cmd_drop_cache "$@" ;;
     *) sed -n '2,40p' "$0"; exit 2 ;;
 esac
+exit $?
+}
