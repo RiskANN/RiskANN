@@ -1293,8 +1293,8 @@ All suite runs use 200 queries, k = 10, the clustered distribution and seed 42.
 
 ### 25.4 What one run does
 
-1. **Generate** the base vectors and queries (not timed). The whole dataset is held in memory, so the bench cannot itself exceed RAM; use `--cache-mb` to make the storage cache smaller than the data instead.
-2. **Build** the index (timed; includes the final fsync), then verify the graph invariants and the average out-degree.
+1. **Generate** the queries (not timed) and keep them in memory.
+2. **Build** the index (timed; includes the final fsync), then verify the graph invariants and the average out-degree. Base vectors are generated one at a time as ingestion reads them, so the bench never holds the base set in memory: with a `direct-io` backend and `--cache-mb`, a run can use more data than RAM (put `--work-dir` on a disk with room for `vectors.bin` and `graph.bin`). A generator thread runs up to 1 024 vectors ahead of ingestion, so the build time includes generation only where loading has to wait for it.
 3. **Ground truth.** Run exact search for every query; this is also the exact-baseline latency.
 4. **Sweep.** For each `ef_search`: warm up, then run the measured pass. Record Recall@K, latency percentiles, QPS, and mean visited nodes, expanded nodes and distance computations.
 5. **Storage and reload.** Measure the on-disk size, close the collection, reopen it (timed).
@@ -1319,7 +1319,7 @@ Build, exact baseline, every measured `ef_search` pass, reload and the cold pass
 | `sweep[]` | Per `ef_search`: `recall_at_k`, `latency_us{…}`, `qps_single_thread`, `qps_concurrent`, `avg_visited_nodes`, `avg_expanded_nodes`, `avg_distance_computations` |
 | `disk_bytes` | Size of the collection directory (data + JSON files) |
 | `reload_ms`, `reload_results_identical` | Reopen time and consistency check |
-| `peak_rss_kb` | Process high-water mark (includes the in-memory dataset and the storage cache) |
+| `peak_rss_kb` | Process high-water mark (includes the queries, the engine's id maps, the storage cache and touched mmap pages; not the base vectors) |
 | `sweep[].io`, `io.{build,exact_baseline,reload}`, `io.cold_search.io` | Per phase: `wall_secs`, `ops`, `cpu_secs`, `cpu_utilization` (1.0 = one core; omitted below 0.5 s), `proc_io` (device read/write bytes and syscalls, totals and per op), `cache` (hit ratio, hits, misses, page reads per op, prefetched pages and mean batch, pages written, write I/Os, evictions, read/write wait seconds, `io_wait_fraction`) |
 | `io.storage` | `backend`, `kernel_page_cache_bypassed`, the `RISKANN_*` storage variables, and the work directory's filesystem (type, device, mount options) |
 | `io.cache_config` | Effective page size, capacity and shard count (`null` for `mmap`) |

@@ -21,8 +21,9 @@
 //!   that many threads sharing one collection.
 //! * Recall@K = |ANN top-K ∩ exact top-K| / min(K, n), averaged over queries.
 //! * `peak_rss_kb` is the process high-water mark (Linux `VmHWM`); it
-//!   includes the in-memory dataset, touched mmap pages and the storage
-//!   backend's page cache.
+//!   includes the query vectors, the engine's id maps, touched mmap pages
+//!   and the storage backend's page cache, but not the base vectors (see
+//!   below).
 //! * I/O (`io` in the result file, see `iostat.rs`): per phase (build,
 //!   exact baseline, each measured `ef_search` pass, reload, cold search)
 //!   device bytes and syscalls from `/proc/self/io`, CPU utilisation, and
@@ -30,9 +31,14 @@
 //!   size, time waiting on I/O). "Cold search" runs every query once right
 //!   after reopening the collection: with a direct-io backend the cache
 //!   starts empty; buffered/mmap still see the kernel page cache.
-//! * The bench generates the whole dataset in memory, so it cannot itself
-//!   hold more vectors than RAM; use `--cache-mb` to make the storage cache
-//!   smaller than the data instead.
+//! * Base vectors are generated one at a time while the build reads them;
+//!   only the queries are kept in memory. With a direct-io backend and
+//!   `--cache-mb`, a run can therefore use a dataset larger than RAM (put
+//!   `--work-dir` on a disk with room for it). Ground truth is computed by
+//!   `exact_search`, which scans the stored vectors once per query.
+//!   A generator thread runs ahead of ingestion, so build time includes
+//!   generation only where the build waits for it (it used to include
+//!   copying every vector into an ingestion record instead).
 
 #[path = "riskann_bench/iostat.rs"]
 mod iostat;
@@ -40,7 +46,7 @@ mod iostat;
 use engine::DistanceMetric;
 use engine::collection::{Collection, CollectionConfig, QueryOptions, default_l_build};
 use engine::dataset::{self, DatasetSpec, Distribution};
-use engine::ingest::{IngestOptions, IngestProgress, IngestRecord, records_source};
+use engine::ingest::{IngestOptions, IngestProgress, IngestRecord, SourceItem};
 use engine::limits::DEFAULT_ENTRY_POINTS;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -329,14 +335,31 @@ fn dir_size(p: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn records(base: &[Vec<f32>], offset: usize) -> Vec<IngestRecord> {
-    base.iter()
-        .enumerate()
-        .map(|(i, v)| IngestRecord {
-            id: format!("v{}", i + offset),
-            vector: v.clone(),
-        })
-        .collect()
+/// Base vectors a generator thread may produce ahead of ingestion.
+const GENERATE_AHEAD: usize = 1024;
+
+/// Ingestion source for base vectors `skip..`. A separate thread generates
+/// them at most [`GENERATE_AHEAD`] vectors ahead of the build, so the bench
+/// never holds the base set in memory and generation (single-threaded,
+/// ~4 s per million 128-d clustered vectors) overlaps loading.
+fn base_source(spec: &DatasetSpec, skip: usize) -> impl Iterator<Item = SourceItem> + use<> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(GENERATE_AHEAD);
+    let spec = *spec;
+    std::thread::spawn(move || {
+        for (i, vector) in dataset::base_vectors(&spec).enumerate().skip(skip) {
+            let item = SourceItem::Record {
+                line: (i - skip) as u64 + 1,
+                record: IngestRecord {
+                    id: format!("v{i}"),
+                    vector,
+                },
+            };
+            if tx.send(item).is_err() {
+                break; // ingestion stopped early and dropped the receiver
+            }
+        }
+    });
+    rx.into_iter()
 }
 
 fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
@@ -357,19 +380,13 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
             std::env::set_var("RISKANN_URING_BATCH_SIZE", qd.to_string());
         }
     }
-    eprintln!(
-        "[{}] generating {} base + {} query vectors (dim {})",
-        cfg.label, cfg.n, cfg.queries, cfg.dim
-    );
-    let data = dataset::generate(
-        &DatasetSpec {
-            n: cfg.n,
-            dim: cfg.dim,
-            seed: cfg.seed,
-            distribution: cfg.distribution,
-        },
-        cfg.queries,
-    );
+    let spec = DatasetSpec {
+        n: cfg.n,
+        dim: cfg.dim,
+        seed: cfg.seed,
+        distribution: cfg.distribution,
+    };
+    let queries: Vec<Vec<f32>> = dataset::query_vectors(&spec, cfg.queries).collect();
 
     let coll_dir = cfg.work_dir.join(&cfg.label);
     if coll_dir.exists() {
@@ -401,15 +418,16 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
     let build_snap = iostat::Snapshot::take(None);
     let collection = Collection::create(coll_dir.clone(), "bench", config, initial_capacity)?;
     let summary = if cfg.incremental {
-        collection.upsert("v0", &data.base[0])?;
+        let first = dataset::base_vectors(&spec).next().ok_or("--n must be positive")?;
+        collection.upsert("v0", &first)?;
         collection.ingest(
-            records_source(records(&data.base[1..], 1)),
+            base_source(&spec, 1),
             &IngestOptions { build_threads: cfg.build_threads, ..IngestOptions::default() },
             &IngestProgress::default(),
         )
     } else {
         collection.ingest(
-            records_source(records(&data.base, 0)),
+            base_source(&spec, 0),
             &IngestOptions { build_threads: cfg.build_threads, ..IngestOptions::default() },
             &IngestProgress::default(),
         )
@@ -436,7 +454,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
     let mut truth: Vec<HashSet<u32>> = Vec::with_capacity(cfg.queries);
     let mut exact_us = Vec::with_capacity(cfg.queries);
     let exact_snap = iostat::Snapshot::take(Some(&collection));
-    for q in &data.queries {
+    for q in &queries {
         let t = Instant::now();
         let r = collection.exact_search(q, cfg.k, false)?;
         exact_us.push(micros(t.elapsed()));
@@ -457,7 +475,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         }
         let opts = QueryOptions::new(cfg.k, Some(ef));
         for _ in 0..cfg.warmup {
-            for q in &data.queries {
+            for q in &queries {
                 collection.search(q, &opts)?;
             }
         }
@@ -465,7 +483,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         let (mut recall_sum, mut visited, mut expanded, mut dists) =
             (0.0f64, 0usize, 0usize, 0usize);
         let pass_snap = iostat::Snapshot::take(Some(&collection));
-        for (q, t_set) in data.queries.iter().zip(&truth) {
+        for (q, t_set) in queries.iter().zip(&truth) {
             let t = Instant::now();
             let r = collection.search(q, &opts)?;
             lat.push(micros(t.elapsed()));
@@ -485,7 +503,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         let qps_concurrent = if cfg.threads > 1 {
             Some(concurrent_qps(
                 &collection,
-                &data.queries,
+                &queries,
                 opts,
                 cfg.threads,
             )?)
@@ -521,8 +539,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
 
     // ---- storage, reload, memory ----
     let disk_bytes = dir_size(&coll_dir);
-    let probe: Vec<Vec<u32>> = data
-        .queries
+    let probe: Vec<Vec<u32>> = queries
         .iter()
         .take(10)
         .map(|q| {
@@ -542,7 +559,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
     let cold_opts = QueryOptions::new(cfg.k, Some(cfg.cold_ef));
     let cold_snap = iostat::Snapshot::take(Some(&reopened));
     let mut cold_us = Vec::with_capacity(cfg.queries);
-    for q in &data.queries {
+    for q in &queries {
         let t = Instant::now();
         reopened.search(q, &cold_opts)?;
         cold_us.push(micros(t.elapsed()));
@@ -554,7 +571,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         cfg.label, cfg.cold_ef, cold.p50, cold.p99, cold_io.summary("query")
     );
     let mut reload_consistent = true;
-    for (q, want) in data.queries.iter().take(10).zip(&probe) {
+    for (q, want) in queries.iter().take(10).zip(&probe) {
         let got: Vec<u32> = reopened
             .search(q, &QueryOptions::new(cfg.k, Some(cfg.k.max(64))))?
             .hits
@@ -902,15 +919,12 @@ fn gen_jsonl(a: &Args) -> Result<(), BoxError> {
     let distribution = Distribution::parse(&a.get_str("distribution", "clustered"))
         .ok_or("invalid --distribution")?;
     let prefix = a.get_str("id-prefix", "v");
-    let data = dataset::generate(
-        &DatasetSpec {
-            n,
-            dim,
-            seed: a.get("seed", 42)?,
-            distribution,
-        },
-        0,
-    );
+    let spec = DatasetSpec {
+        n,
+        dim,
+        seed: a.get("seed", 42)?,
+        distribution,
+    };
     // A typed struct keeps f32 formatting short (serde_json::Value would
     // widen every component to f64 and print e.g. 0.10000000149011612).
     #[derive(Serialize)]
@@ -919,10 +933,10 @@ fn gen_jsonl(a: &Args) -> Result<(), BoxError> {
         vector: &'a [f32],
     }
     let mut w = BufWriter::new(File::create(out)?);
-    for (i, v) in data.base.iter().enumerate() {
+    for (i, v) in dataset::base_vectors(&spec).enumerate() {
         let line = serde_json::to_string(&Line {
             id: format!("{prefix}{i}"),
-            vector: v,
+            vector: &v,
         })?;
         writeln!(w, "{line}")?;
     }
