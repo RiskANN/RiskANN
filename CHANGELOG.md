@@ -2,7 +2,21 @@
 
 All notable changes to RiskANN are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries describe what the code does; measured results are recorded only after they have been produced.
 
-## [Unreleased] — Phase III: retrieval, evaluation and observability
+## [Unreleased] — Phase IV: storage backends and benchmarking
+
+The storage work (backends, page cache, parallel build, I/O accounting) is recorded step by step, with measurements, in `AGENTS.md` ("Status of the plan").
+
+### Removed: everything that is not the benchmark
+
+RiskANN now exists to benchmark storage backends, so the service layer was removed (it remains in the git history; the last revision with it is `a75f940` on `main`):
+- the `server` crate: HTTP API, request logging, configuration (`HOST`, `PORT`, `DATA_LOC`, `RISKANN_INGEST_DIR`, `RISKANN_MAX_BODY_BYTES`, `RISKANN_SLOW_QUERY_MS`, `RISKANN_LOG_FORMAT`, `.env`), and the web console with its JavaScript port of the engine;
+- engine code only the server used: the collection registry (`db.rs`, `DBInfo`), ingestion jobs (`JobRegistry`, `IngestJob`, `run_ingest_job`), the ingestion path policy, the JSONL reader, `Collection::info`, `graph_snapshot`, search traces, and the collection delete flag;
+- `riskann-bench gen-jsonl`;
+- the dependencies `tokio`, `axum`, `tower`, `dotenvy`, `tracing-subscriber` and `dashmap`.
+
+`Collection::capacity` and `Collection::entry_points` replace the two fields of `info()` the tests used. Ingestion errors now carry the full engine error text (there is no client to hide it from). `riskann-bench <command> --help` prints the usage. Seeded benchmark runs give the same recall, visited/expanded nodes, distance computations, out-degree and disk size as before, for `--build-threads 1` and 8.
+
+## [Phase III] — retrieval, evaluation and observability
 
 ### Verification status of this entry
 
@@ -13,7 +27,7 @@ First real run: 2 November 2026, AMD Ryzen 7 7735HS laptop (14 GiB RAM, Linux), 
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | 5 lint errors (`useless_vec`, `manual_clamp`), fixed; then clean | *to be re-run* |
 | Tests | `cargo test --workspace` | **106 passed, 0 failed** | *to be re-run* (109 tests) |
 | Release build and server | `cargo build --release --workspace` | Built; server starts and serves `/ui` | *to be re-run* |
-| Benchmarks | `riskann-bench suite --profile quick` | Recorded in README §25.7; revealed the recall failure below | *to be re-run* |
+| Benchmarks | `riskann-bench suite --profile quick` | Recorded in README §16.7 (numbered §25.7 at the time); revealed the recall failure below | *to be re-run* |
 
 ### Measured, diagnosed and fixed: recall collapse on clustered L2 data
 
@@ -120,7 +134,7 @@ First real run: 2 November 2026, AMD Ryzen 7 7735HS laptop (14 GiB RAM, Linux), 
 - Job status is process-local.
 - There is no authentication.
 
-See README §28 for the full list.
+See README §18 (numbered §28 at the time) for the full list.
 
 ## [Phase II] — collection management and ingestion prototype
 - Rust workspace with `core`, `storage`, `engine` and `server` crates.

@@ -1,30 +1,24 @@
 //! RiskANN engine: collection lifecycle, external-ID mapping, Vamana-inspired
-//! index maintenance, approximate and exact retrieval, JSONL ingestion jobs,
-//! and deterministic datasets for tests and benchmarks.
+//! index maintenance, approximate and exact retrieval, ingestion, and
+//! deterministic datasets for tests and the `riskann-bench` benchmark.
 //!
-//! All engine operations are synchronous. Callers on an async runtime should
-//! run them on a blocking thread (the server uses `spawn_blocking`).
+//! All engine operations are synchronous.
 
 pub mod collection;
 pub mod dataset;
-pub mod db;
 pub mod error;
 pub mod ingest;
 
 pub use collection::{
-    Collection, CollectionConfig, CollectionInfo, EngineStore, GraphNode, GraphSnapshot, QueryOptions,
-    QueryStats, SearchHit, SearchResponse, SearchTrace, UpsertOutcome, VectorRecord,
+    Collection, CollectionConfig, EngineStore, QueryOptions, QueryStats, SearchHit, SearchResponse,
+    UpsertOutcome, VectorRecord,
 };
-pub use db::{DBInfo, LoadReport};
 pub use error::EngineError;
-pub use ingest::{
-    IngestJob, IngestOptions, IngestProgress, IngestSummary, JobRegistry, JobSnapshot, JobState,
-    OnError,
-};
+pub use ingest::{IngestOptions, IngestProgress, IngestSummary, OnError};
 pub use riskann_core::distances::DistanceMetric;
 pub use storage::CacheStats;
 
-/// Limits enforced on every request. Documented in the README.
+/// Limits enforced on every collection and query. Documented in the README.
 pub mod limits {
     /// Largest `k` accepted by search.
     pub const MAX_K: usize = 1_000;
@@ -51,9 +45,4 @@ pub mod limits {
     /// The number actually used is `min(entry_points, ceil(sqrt(n)))`.
     pub const DEFAULT_ENTRY_POINTS: usize = 64;
     pub const MAX_ENTRY_POINTS: usize = 1_024;
-    /// Default and maximum number of nodes in a graph snapshot.
-    pub const DEFAULT_GRAPH_SNAPSHOT: usize = 1_000;
-    pub const MAX_GRAPH_SNAPSHOT: usize = 5_000;
-    /// Longest accepted JSONL line, in bytes.
-    pub const MAX_JSONL_LINE_BYTES: usize = 16 * 1024 * 1024;
 }

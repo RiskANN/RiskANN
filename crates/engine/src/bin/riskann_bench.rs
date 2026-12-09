@@ -3,7 +3,6 @@
 //! ```text
 //! riskann-bench run   [options]            one configuration + ef_search sweep
 //! riskann-bench suite [--profile quick|standard|full] [--out DIR]
-//! riskann-bench gen-jsonl --n N --dim D --out FILE [--seed S] [--distribution D]
 //! ```
 //!
 //! Everything is generated from fixed seeds, so a run is reproducible on the
@@ -12,8 +11,7 @@
 //!
 //! Measurement notes (also written into every result file):
 //! * Latency is measured around `Collection::search` / `exact_search`
-//!   (engine level: validation, read lock, traversal, result assembly). It
-//!   excludes HTTP and JSON.
+//!   (engine level: validation, read lock, traversal, result assembly).
 //! * Warm-up: every query is run `--warmup` times (default 1) per `ef_search`
 //!   before the measured pass, so results reflect a warm page cache.
 //! * `qps_single` = measured queries / total measured latency on one thread.
@@ -48,11 +46,10 @@ use engine::collection::{Collection, CollectionConfig, QueryOptions, default_l_b
 use engine::dataset::{self, DatasetSpec, Distribution};
 use engine::ingest::{IngestOptions, IngestProgress, IngestRecord, SourceItem};
 use engine::limits::DEFAULT_ENTRY_POINTS;
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -67,8 +64,7 @@ usage:
                     [--out bench_results] [--work-dir DIR] [--label NAME]
                     [--cache-mb MiB] [--uring-queue-depth N] [--cold-ef 64] [--build-threads 0]
   riskann-bench suite [--profile quick|standard|full] [--out bench_results] [--threads 1]
-                      [--cache-mb MiB] [--uring-queue-depth N] [--cold-ef 64] [--build-threads 0]
-  riskann-bench gen-jsonl --n N --dim D --out FILE [--seed 42] [--distribution clustered] [--id-prefix v]";
+                      [--cache-mb MiB] [--uring-queue-depth N] [--cold-ef 64] [--build-threads 0]";
 
 struct Args {
     values: HashMap<String, String>,
@@ -620,7 +616,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
                 "io": cold_io.to_json(),
             },
         },
-        "notes": "Latency measured around engine search calls (no HTTP). Recall@K = |ANN ∩ exact| / min(K, n). Per-ef I/O covers the measured pass only (after warm-up). See iostat.rs for I/O counter definitions.",
+        "notes": "Latency measured around engine search calls. Recall@K = |ANN ∩ exact| / min(K, n). Per-ef I/O covers the measured pass only (after warm-up). See iostat.rs for I/O counter definitions.",
     });
 
     std::fs::create_dir_all(&cfg.out)?;
@@ -908,55 +904,21 @@ fn suite(a: &Args, machine: &Value) -> Result<(), BoxError> {
     Ok(())
 }
 
-fn gen_jsonl(a: &Args) -> Result<(), BoxError> {
-    a.check_known(&["n", "dim", "out", "seed", "distribution", "id-prefix"])?;
-    let n: usize = a.get("n", 0)?;
-    let dim: usize = a.get("dim", 0)?;
-    if n == 0 || dim == 0 {
-        return Err("--n and --dim are required and must be positive".into());
-    }
-    let out = a.values.get("out").ok_or("--out is required")?;
-    let distribution = Distribution::parse(&a.get_str("distribution", "clustered"))
-        .ok_or("invalid --distribution")?;
-    let prefix = a.get_str("id-prefix", "v");
-    let spec = DatasetSpec {
-        n,
-        dim,
-        seed: a.get("seed", 42)?,
-        distribution,
-    };
-    // A typed struct keeps f32 formatting short (serde_json::Value would
-    // widen every component to f64 and print e.g. 0.10000000149011612).
-    #[derive(Serialize)]
-    struct Line<'a> {
-        id: String,
-        vector: &'a [f32],
-    }
-    let mut w = BufWriter::new(File::create(out)?);
-    for (i, v) in dataset::base_vectors(&spec).enumerate() {
-        let line = serde_json::to_string(&Line {
-            id: format!("{prefix}{i}"),
-            vector: &v,
-        })?;
-        writeln!(w, "{line}")?;
-    }
-    w.flush()?;
-    eprintln!("wrote {n} records of dimension {dim} to {out}");
-    Ok(())
-}
-
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let Some((cmd, rest)) = raw.split_first() else {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
+    if rest.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+        println!("{USAGE}");
+        return;
+    }
     let result = Args::parse(rest).and_then(|args| {
         let machine = machine_info();
         match cmd.as_str() {
             "run" => RunConfig::from_args(&args).and_then(|cfg| run(&cfg, &machine).map(|_| ())),
             "suite" => suite(&args, &machine),
-            "gen-jsonl" => gen_jsonl(&args),
             "help" | "--help" | "-h" => {
                 println!("{USAGE}");
                 Ok(())

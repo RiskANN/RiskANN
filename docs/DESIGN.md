@@ -34,10 +34,10 @@ Equal distances are ordered by **lower internal id**, in approximate search, exa
 | `k` | 10 | 1 – 1000 |
 | `ef_search` | `max(k, 64)` | must satisfy `k ≤ ef_search ≤ 4096` |
 
-`ef_search < k` is rejected with 400; it is never silently raised.
+`ef_search < k` is rejected (`InvalidArgument`); it is never silently raised.
 
 ## 8. Empty collection
-Search and exact search return `200` with `"results": []`.
+Search and exact search return an empty result (not an error).
 
 ## 9. Entry points
 
@@ -48,13 +48,13 @@ Every search starts from a **set** of entry points (`entry_points` in `metadata.
 | First upsert into an empty collection | That vector |
 | Further single upserts | Each new vector is added while the set is smaller than `min(entry_points, ⌈√n⌉)` |
 | Bulk ingestion into an empty collection | The medoid (live vector nearest the `f64` centroid), then farthest-point sampling up to the target. Entry points are not linked as nodes themselves; they gain edges as reverse edges. |
-| Incremental ingestion job | The set is re-selected by farthest-point sampling when the job ends (skipped for legacy single-entry collections) |
+| Incremental ingestion | The set is re-selected by farthest-point sampling when the job ends (skipped for legacy single-entry collections) |
 
 **Defaults and legacy collections.** `entry_points` defaults to 64 for new collections. Collections created before this setting existed have no `entry_points` in `config.json` and keep exactly one entry point.
 
 **Validation on open.** The set must be unique, contain only live ids, and start with the medoid.
 
-**Why.** The first benchmark showed a single entry point leaving 21 % of a clustered 64-d L2 collection unreachable; see README §5.6 and §25.7.
+**Why.** The first benchmark showed a single entry point leaving 21 % of a clustered 64-d L2 collection unreachable; see README §5.6 and §16.7.
 
 ## 10. Uninitialised versus live slots
 Internal ids are allocated densely.
@@ -66,12 +66,10 @@ Internal ids are allocated densely.
 
 ## 11. Synchronisation
 Each collection has one `std::sync::RwLock<IndexState>` covering the store, id maps and entry point.
-- **Readers**: search, exact search, vector reads, info and graph verification.
-- **Exclusive**: upserts, ingestion steps, and deletion (which waits once for in-flight writers).
+- **Readers**: search, exact search, vector reads and graph verification.
+- **Exclusive**: upserts and ingestion steps.
 - Mmap writes require `&mut DiskStore`, so the borrow checker prevents any slice from being held across a write or a remap.
-- The server runs engine calls on `spawn_blocking`, so no lock is held across an `.await` or during HTTP serialisation.
-
-Collection create and delete are serialised by a registry mutex.
+- The file backends' page cache has its own per-shard locks and never does disk I/O while holding one (`AGENTS.md`, invariants).
 
 ## 12. Process stops during ingestion
 
@@ -80,7 +78,7 @@ Collection create and delete are serialised by a registry mutex.
 | Initial build | Metadata is written only at the end, so the collection reopens **empty**. Vector bytes already written are unreferenced and are overwritten by later inserts. |
 | Incremental | Records after the last checkpoint (`checkpoint_every`, default 10 000) are lost. Dangling edges they created are removed on the next open. |
 
-Job status is in memory only. On graceful shutdown the Tokio runtime waits for running blocking ingestion tasks before exiting.
+There is no job status; the caller sees the `IngestSummary` when `Collection::ingest` returns.
 
 ## 13. Metadata and file lengths disagree
 
@@ -93,7 +91,7 @@ Job status is in memory only. On graceful shutdown the Tokio runtime waits for r
 | The two files hold different numbers of slots | The shorter file is **grown**, never truncated (interrupted resize) |
 | `capacity` recorded in metadata differs from the files | Informational only: logged; the file-derived value is used |
 
-A collection that fails to open is skipped at startup, reported in `/ready`, and left untouched.
+`Collection::open` returns the error and leaves the files untouched.
 
 ## 14. Durability across restart
 
@@ -101,21 +99,13 @@ A collection that fails to open is skipped at startup, reported in `/ready`, and
 |---|---|
 | `config.json` | Yes |
 | `metadata.json` | Yes (atomic temp-file rename, fsync of file and directory) |
-| Vector and graph files | Yes (`msync` before metadata) |
-| Ingestion job status | **No**, process-local |
+| Vector and graph files | Yes (flushed and synced before metadata: `msync` for mmap, write-back and `fsync` for the file backends) |
 
 ## 15. Measured benchmarks
-None are recorded in this repository yet. The harness is `riskann-bench` (README §18); results must be reported together with the machine, the build profile, the command and the generated `bench_results/*.json`.
+The harness is `riskann-bench` (README §16). Recorded results: README §16.7 and `AGENTS.md` (backend baseline, memory accounting), with the raw output under `bench_results/`. Results must be reported together with the machine, the build profile, the backend, the command and the generated `bench_results/*.json`.
 
 ## Construction parameters (`l_build`)
 New collections default to `l_build = max(2r, 64)`, capped at 1024. Collections created before this field existed have no `l_build` in `config.json` and keep the original `2r`. With the Phase-II demo setting `r = 3`, `2r = 6` is a very narrow construction beam, which is why the default was widened. Measure recall with `riskann-bench` (`--r`, `--l-build`) before choosing parameters.
 
 ## Observability
-Logging uses `tracing`. Design rules:
-- **One access-log line per request.** The request-id middleware (`crates/server/src/logging.rs`) is the outermost layer, so even rejected requests and unknown routes are logged and get an `x-request-id`.
-- **Request context reaches the engine.** The request span is entered on the blocking thread that runs engine work, so engine events inherit `request_id`.
-- **Jobs have their own context.** Ingestion jobs run in an `ingest_job` span, because they outlive the request that started them.
-- **No bodies in logs.** Vectors and ids are never logged. Error responses carry a code in their extensions so the access log can report it without logging the message; the message is logged only at `debug`.
-- **Levels:** `error` = server-side failure; `warn` = client error, slow query, repair on open; `info` = lifecycle and progress; `debug` = per-operation statistics; `trace` = every persist.
-
-The full event catalogue is in README §12.6.
+The engine emits `tracing` events with structured fields (lifecycle, build progress, repairs on open, per-operation statistics at `debug`); vectors are never logged. `riskann-bench` installs no subscriber: its measurements come from its own counters, `/proc/self/io` and the storage cache statistics (README §16.5). The request logging of the former HTTP server is in the git history.

@@ -1,12 +1,14 @@
 # AGENTS.md
 
 Guidance for AI agents and contributors working on RiskANN's storage layer and
-graph build. User-facing documentation is in `README.md` (§5.3 build, §11.1
-environment variables, §22 storage format and backends, §25 benchmarks).
+graph build. User-facing documentation is in `README.md` (§5.3 build, §10.1
+environment variables, §13 storage format and backends, §16 benchmarks).
 
 ## Goal
 
-Run RiskANN on datasets **larger than RAM**. That requires a `direct-io`
+RiskANN exists to **benchmark storage backends** for a Vamana-style index;
+the HTTP server and web console were removed (step 8). The target is running
+it on datasets **larger than RAM**. That requires a `direct-io`
 storage backend, so that memory use is bounded by RiskANN's own page cache
 (`RISKANN_CACHE_MB`) instead of the kernel page cache, and a graph build that
 is not limited by one thread waiting on one disk read at a time.
@@ -28,7 +30,8 @@ reverted on its own.
 | 4c. Batch-parallel bulk build | `94f06e7` | 50k × 128: 100 s → 5.3 s at equal recall |
 | 5. Bench streams synthetic base vectors into the build | `fb98f22` | 300k × 128: peak RSS 743 → 436 MiB; output byte-identical |
 | 6. Cache page buffers from a recycling slab pool | `42f031f` | 300k × 128, 256 MiB cache: peak RSS 435 → 263 MiB; 50k, 8 MiB cache: 97 → 39 MiB; output byte-identical |
-| 7. Baseline: `standard` suite on all five backends, 256 MiB cache | (this commit) | See "Baseline" below; results in `bench_results/baseline-256mib/` |
+| 7. Baseline: `standard` suite on all five backends, 256 MiB cache | `fc5c51d` | See "Baseline" below; results in `bench_results/baseline-256mib/` |
+| 8. Remove the server, web console and server-only engine code | (this commit) | Benchmark only; seeded runs give identical recall, visit and distance counts, out-degree and disk size (`--build-threads` 1 and 8) |
 
 The original problem and its measurement: with `O_DIRECT`, every 128–256 byte
 record access was a 4 KiB transfer, every write a 4 KiB read-modify-write, and
@@ -212,8 +215,10 @@ some subset sizes: verify which), otherwise compute it once with a blocked
 scan (all queries per pass over the base) and store it.
 
 **Blockers found so far** (they set the order of the open items below):
-- Only JSONL ingestion exists; as JSON text a 100M × 96 set is roughly 10×
-  the binary size, and parsing it dominates. A binary reader is needed.
+- The bench only generates synthetic data: there is no dataset-file reader
+  (the JSONL reader went with the server in step 8; as text, a 100M × 96 set
+  would be ~10× the binary size and parsing would dominate). A binary
+  reader is needed.
 - **Id maps: 124 B per vector** (`external_ids: Vec<String>` + `id_map:
   HashMap<String, u32>`, ids `v0…`, measured alone at 100k and 300k), i.e.
   ~12.4 GB at 100M vectors, plus a transient while the HashMap resizes (old
@@ -284,4 +289,4 @@ flight (50k, 8 MiB cache, 16 threads: pool peak 14–15 MiB).
 - Report results with their conditions (backend, filesystem, cache size, n,
   dim, threads) and say when a number is an estimate.
 - Keep `README.md` in step with behaviour (environment variables, bench
-  options and outputs, §5.3, §22.1).
+  options and outputs, §5.3, §13.1).

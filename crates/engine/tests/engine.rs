@@ -4,10 +4,10 @@
 use engine::collection::{Collection, CollectionConfig, QueryOptions, SearchResponse};
 use engine::dataset::{self, DatasetSpec, Distribution};
 use engine::ingest::{
-    IngestMode, IngestOptions, IngestProgress, IngestRecord, IngestSummary, JobState, OnError,
-    records_source, run_ingest_job,
+    IngestMode, IngestOptions, IngestProgress, IngestRecord, IngestSummary, OnError, SourceItem,
+    records_source,
 };
-use engine::{DBInfo, DistanceMetric, EngineError, EngineStore};
+use engine::{DistanceMetric, EngineError, EngineStore};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -534,9 +534,8 @@ fn storage_grows_beyond_initial_capacity_and_survives_restart() {
             c.upsert(&format!("g{i}"), &[i as f32, 0.5 * i as f32])
                 .unwrap();
         }
-        let info = c.info().unwrap();
-        assert_eq!(info.count, 40);
-        assert!(info.capacity >= 40);
+        assert_eq!(c.len().unwrap(), 40);
+        assert!(c.capacity().unwrap() >= 40);
         c.verify_graph().unwrap();
     }
     let c = Collection::open(path).unwrap();
@@ -566,7 +565,7 @@ fn reopen_of_large_collection_does_not_truncate() {
         vec_len_before = std::fs::metadata(path.join("vectors.bin")).unwrap().len();
     }
     let c = Collection::open(path.clone()).unwrap();
-    assert_eq!(c.info().unwrap().capacity, 20_000);
+    assert_eq!(c.capacity().unwrap(), 20_000);
     assert_eq!(
         std::fs::metadata(path.join("vectors.bin")).unwrap().len(),
         vec_len_before
@@ -728,86 +727,56 @@ fn legacy_format_zero_collection_opens_and_upgrades() {
 // Ingestion
 // ---------------------------------------------------------------------
 
-fn write_jsonl(dir: &TempDir, name: &str, lines: &[String]) -> PathBuf {
-    let p = dir.path().join(name);
-    std::fs::write(&p, lines.join("\n")).unwrap();
-    p
-}
-
-fn db(dir: &TempDir) -> DBInfo {
-    DBInfo::open(dir.path().join("data")).unwrap().0
+fn rec(line: u64, id: &str, vector: &[f32]) -> SourceItem {
+    SourceItem::Record {
+        line,
+        record: IngestRecord {
+            id: id.to_string(),
+            vector: vector.to_vec(),
+        },
+    }
 }
 
 #[test]
-fn jsonl_job_completes_and_data_is_searchable() {
+fn ingest_completes_and_data_is_searchable() {
     let dir = TempDir::new();
-    let db = db(&dir);
-    let c = db
-        .create_collection(
-            "jobs",
-            CollectionConfig::new(3, DistanceMetric::L2, 8, 1.2),
-            16,
-        )
-        .unwrap();
-    let lines: Vec<String> = (0..200)
-        .map(|i| format!("{{\"id\":\"r{i}\",\"vector\":[{},{},{}]}}", i, i % 7, i % 3))
-        .collect();
-    let file = write_jsonl(&dir, "ok.jsonl", &lines);
-    let job = db.jobs.create("jobs", OnError::FailFast);
-    assert_eq!(job.state(), JobState::Queued);
-    run_ingest_job(
-        Arc::clone(&c),
-        Arc::clone(&job),
-        file,
-        IngestOptions::default(),
-    );
-    let snap = job.snapshot();
-    assert_eq!(snap.state, JobState::Completed, "{:?}", snap.error);
-    assert_eq!(snap.records_read, 200);
-    assert_eq!(snap.records_inserted, 200);
-    assert_eq!(snap.records_rejected, 0);
-    assert_eq!(snap.nodes_linked, 200);
+    let c = create(&dir, "jobs", 3, DistanceMetric::L2, 8, 16);
+    let source = (0..200u64).map(|i| {
+        rec(i + 1, &format!("r{i}"), &[i as f32, (i % 7) as f32, (i % 3) as f32])
+    });
+    let progress = IngestProgress::default();
+    let summary = c.ingest(source, &IngestOptions::default(), &progress);
+    assert!(summary.is_success(), "{:?}", summary.error);
+    assert_eq!(summary.mode, IngestMode::InitialBuild);
+    assert_eq!(summary.records_read, 200);
+    assert_eq!(summary.inserted, 200);
+    assert_eq!(summary.rejected, 0);
+    assert_eq!(progress.nodes_linked.load(Ordering::Relaxed), 200);
     assert_eq!(c.len().unwrap(), 200);
     let r = c
         .search(&[150.0, 3.0, 0.0], &QueryOptions::new(1, Some(32)))
         .unwrap();
     assert_eq!(ext_ids(&r), vec!["r150"]);
-    assert_eq!(c.info().unwrap().index_state, "ready");
 }
 
 #[test]
-fn jsonl_fail_fast_reports_line_and_keeps_earlier_records() {
+fn fail_fast_reports_record_and_keeps_earlier_records() {
     let dir = TempDir::new();
-    let db = db(&dir);
-    let c = db
-        .create_collection(
-            "ff",
-            CollectionConfig::new(2, DistanceMetric::L2, 8, 1.2),
-            16,
-        )
-        .unwrap();
-    let lines = vec![
-        r#"{"id":"a","vector":[1,2]}"#.to_string(),
-        r#"{"id":"b","vector":[3,4]}"#.to_string(),
-        r#"{"id":"c","vector":[5,6,7]}"#.to_string(),
-        r#"{"id":"d","vector":[8,9]}"#.to_string(),
+    let c = create(&dir, "ff", 2, DistanceMetric::L2, 8, 16);
+    let source = vec![
+        rec(1, "a", &[1.0, 2.0]),
+        rec(2, "b", &[3.0, 4.0]),
+        rec(3, "c", &[5.0, 6.0, 7.0]),
+        rec(4, "d", &[8.0, 9.0]),
     ];
-    let file = write_jsonl(&dir, "ff.jsonl", &lines);
-    let job = db.jobs.create("ff", OnError::FailFast);
-    run_ingest_job(
-        Arc::clone(&c),
-        Arc::clone(&job),
-        file,
-        IngestOptions::default(),
-    );
-    let snap = job.snapshot();
-    assert_eq!(snap.state, JobState::Failed);
+    let summary = c.ingest(source, &IngestOptions::default(), &IngestProgress::default());
+    assert!(!summary.is_success());
     assert!(
-        snap.error.as_deref().unwrap_or("").contains("line 3"),
+        summary.error.as_deref().unwrap_or("").contains("line 3"),
         "{:?}",
-        snap.error
+        summary.error
     );
-    assert_eq!(snap.records_inserted, 2);
+    assert_eq!(summary.inserted, 2);
     assert_eq!(c.len().unwrap(), 2);
     c.verify_graph().unwrap();
     assert!(matches!(
@@ -817,61 +786,55 @@ fn jsonl_fail_fast_reports_line_and_keeps_earlier_records() {
 }
 
 #[test]
-fn jsonl_skip_mode_counts_rejections_and_updates() {
+fn skip_mode_counts_rejections_and_updates() {
     let dir = TempDir::new();
-    let db = db(&dir);
-    let c = db
-        .create_collection(
-            "skip",
-            CollectionConfig::new(2, DistanceMetric::L2, 8, 1.2),
-            16,
-        )
-        .unwrap();
-    let lines = vec![
-        r#"{"id":"a","vector":[1,2]}"#.to_string(),
-        "garbage".to_string(),
-        r#"{"id":"b","vector":[3,4]}"#.to_string(),
-        r#"{"id":"c","vector":[5]}"#.to_string(),
-        r#"{"id":"a","vector":[9,9]}"#.to_string(),
+    let c = create(&dir, "skip", 2, DistanceMetric::L2, 8, 16);
+    let source = vec![
+        rec(1, "a", &[1.0, 2.0]),
+        SourceItem::Invalid {
+            line: 2,
+            reason: "garbage".into(),
+        },
+        rec(3, "b", &[3.0, 4.0]),
+        rec(4, "c", &[5.0]),
+        rec(5, "a", &[9.0, 9.0]),
     ];
-    let file = write_jsonl(&dir, "skip.jsonl", &lines);
-    let job = db.jobs.create("skip", OnError::Skip);
     let opts = IngestOptions {
         on_error: OnError::Skip,
         ..IngestOptions::default()
     };
-    run_ingest_job(Arc::clone(&c), Arc::clone(&job), file, opts);
-    let snap = job.snapshot();
-    assert_eq!(snap.state, JobState::Completed, "{:?}", snap.error);
-    assert_eq!(snap.records_read, 5);
-    assert_eq!(snap.records_inserted, 2);
-    assert_eq!(snap.records_updated, 1);
-    assert_eq!(snap.records_rejected, 2);
-    let lines_rejected: Vec<u64> = snap.rejected_samples.iter().map(|r| r.line).collect();
+    let summary = c.ingest(source, &opts, &IngestProgress::default());
+    assert!(summary.is_success(), "{:?}", summary.error);
+    assert_eq!(summary.records_read, 5);
+    assert_eq!(summary.inserted, 2);
+    assert_eq!(summary.updated, 1);
+    assert_eq!(summary.rejected, 2);
+    let lines_rejected: Vec<u64> = summary.rejected_samples.iter().map(|r| r.line).collect();
     assert_eq!(lines_rejected, vec![2, 4]);
     assert_eq!(c.get_vector("a").unwrap().vector, vec![9.0, 9.0]);
     c.verify_graph().unwrap();
 }
 
 #[test]
-fn jsonl_missing_file_fails_job() {
+fn fatal_source_error_stops_ingestion() {
     let dir = TempDir::new();
-    let db = db(&dir);
-    let c = db
-        .create_collection(
-            "miss",
-            CollectionConfig::new(2, DistanceMetric::L2, 8, 1.2),
-            16,
-        )
-        .unwrap();
-    let job = db.jobs.create("miss", OnError::FailFast);
-    run_ingest_job(
-        c,
-        Arc::clone(&job),
-        dir.path().join("nope.jsonl"),
-        IngestOptions::default(),
-    );
-    assert_eq!(job.snapshot().state, JobState::Failed);
+    let c = create(&dir, "fatal", 2, DistanceMetric::L2, 8, 16);
+    let source = vec![
+        rec(1, "a", &[1.0, 2.0]),
+        SourceItem::Fatal {
+            line: 2,
+            reason: "read error".into(),
+        },
+        rec(3, "b", &[3.0, 4.0]),
+    ];
+    let opts = IngestOptions {
+        on_error: OnError::Skip,
+        ..IngestOptions::default()
+    };
+    let summary = c.ingest(source, &opts, &IngestProgress::default());
+    assert!(!summary.is_success());
+    assert_eq!(c.len().unwrap(), 1);
+    c.verify_graph().unwrap();
 }
 
 // ---------------------------------------------------------------------
@@ -919,104 +882,27 @@ fn concurrent_searches_and_upserts_are_consistent() {
     c.verify_graph().unwrap();
 }
 
-// ---------------------------------------------------------------------
-// Registry
-// ---------------------------------------------------------------------
-
 #[test]
-fn registry_create_delete_reload_and_safety() {
+fn create_refuses_existing_directories_and_unsafe_names() {
     let dir = TempDir::new();
-    let data_dir = dir.path().join("data");
-    {
-        let (db, report) = DBInfo::open(&data_dir).unwrap();
-        assert!(report.loaded.is_empty());
-        let cfg = CollectionConfig::new(2, DistanceMetric::L2, 4, 1.2);
-        let c = db.create_collection("keep", cfg.clone(), 8).unwrap();
-        c.upsert("a", &[1.0, 2.0]).unwrap();
-        assert!(matches!(
-            db.create_collection("keep", cfg.clone(), 8),
-            Err(EngineError::CollectionExists(_))
-        ));
-        assert!(matches!(
-            db.create_collection("../evil", cfg.clone(), 8),
-            Err(EngineError::InvalidCollectionName(_))
-        ));
-        db.create_collection("gone", cfg.clone(), 8).unwrap();
-        db.delete_collection("gone").unwrap();
-        assert!(!data_dir.join("gone").exists());
-        assert!(matches!(
-            db.delete_collection("gone"),
-            Err(EngineError::CollectionNotFound(_))
-        ));
-        assert!(matches!(
-            db.get("gone"),
-            Err(EngineError::CollectionNotFound(_))
-        ));
-        // A directory that exists on disk but is not loaded is never replaced.
-        std::fs::create_dir_all(data_dir.join("orphan")).unwrap();
-        assert!(matches!(
-            db.create_collection("orphan", cfg, 8),
-            Err(EngineError::CollectionExists(_))
-        ));
-        let names: Vec<String> = db.list().unwrap().into_iter().map(|i| i.name).collect();
-        assert_eq!(names, vec!["keep"]);
-    }
-    // Corrupt one collection on disk: it is reported, not served, not touched.
-    let bad = data_dir.join("broken");
-    std::fs::create_dir_all(&bad).unwrap();
-    std::fs::write(bad.join("config.json"), b"{}").unwrap();
-    let (db, report) = DBInfo::open(data_dir).unwrap();
-    assert_eq!(report.loaded, vec!["keep"]);
-    assert_eq!(report.failed.len(), 1);
-    assert_eq!(report.failed[0].0, "broken");
-    assert!(report.skipped.contains(&"orphan".to_string()));
-    assert!(bad.join("config.json").exists());
+    let cfg = CollectionConfig::new(2, DistanceMetric::L2, 4, 1.2);
+    let keep = dir.path().join("keep");
+    let c = Collection::create(keep.clone(), "keep", cfg.clone(), 8).unwrap();
+    c.upsert("a", &[1.0, 2.0]).unwrap();
+    drop(c);
+    // An existing directory is never replaced.
+    assert!(matches!(
+        Collection::create(keep.clone(), "keep", cfg.clone(), 8),
+        Err(EngineError::CollectionExists(_))
+    ));
     assert_eq!(
-        db.get("keep").unwrap().get_vector("a").unwrap().vector,
+        Collection::open(keep).unwrap().get_vector("a").unwrap().vector,
         vec![1.0, 2.0]
     );
-}
-
-#[test]
-fn search_trace_and_graph_snapshot() {
-    let dir = TempDir::new();
-    let data = dataset::generate(&spec(300, 4), 5);
-    let c = create(&dir, "viz", 4, DistanceMetric::L2, 8, 400);
-    assert!(bulk(&c, &data.base, 0).is_success());
-    let entry = c.info().unwrap().entry_point.unwrap();
-    for q in &data.queries {
-        let plain = c.search(q, &QueryOptions::new(5, Some(32))).unwrap();
-        assert!(plain.trace.is_none());
-        let mut opts = QueryOptions::new(5, Some(32));
-        opts.trace = true;
-        let traced = c.search(q, &opts).unwrap();
-        // Tracing must not change the results.
-        assert_eq!(internal_ids(&traced), internal_ids(&plain));
-        let trace = traced.trace.unwrap();
-        assert_eq!(trace.entry_point, entry);
-        assert!(trace.entry_points.contains(&trace.expanded[0]));
-        assert_eq!(trace.entry_points[0], entry);
-        assert_eq!(trace.expanded.len(), traced.stats.expanded_nodes);
-    }
-    let snap = c.graph_snapshot(1000).unwrap();
-    assert_eq!(snap.nodes.len(), 300);
-    assert!(!snap.truncated);
-    assert_eq!(snap.entry_point, Some(entry));
-    for [a, b] in &snap.edges {
-        assert!(*a < 300 && *b < 300 && a != b);
-    }
-    let small = c.graph_snapshot(10).unwrap();
-    assert_eq!(small.nodes.len(), 10);
-    assert!(small.truncated);
-    assert!(small.edges.iter().all(|[a, b]| *a < 10 && *b < 10));
-    assert!(c.graph_snapshot(0).is_err());
-    assert!(c.graph_snapshot(1_000_000).is_err());
-    assert!(
-        c.exact_search(&data.queries[0], 3, false)
-            .unwrap()
-            .trace
-            .is_none()
-    );
+    assert!(matches!(
+        Collection::create(dir.path().join("evil"), "../evil", cfg, 8),
+        Err(EngineError::InvalidCollectionName(_))
+    ));
 }
 
 #[test]
@@ -1035,7 +921,7 @@ fn clustered_l2_data_stays_navigable_with_multiple_entry_points() {
 
     let multi = create(&dir, "multi", 32, DistanceMetric::L2, 16, 4000);
     assert!(bulk(&multi, &data.base, 0).is_success());
-    assert_eq!(multi.info().unwrap().entry_point_count, 64);
+    assert_eq!(multi.entry_points().unwrap().len(), 64);
     multi.verify_graph().unwrap();
     let recall_multi = recall_at_k(&multi, &data.queries, 10, 32);
 
@@ -1043,7 +929,7 @@ fn clustered_l2_data_stays_navigable_with_multiple_entry_points() {
     cfg.entry_points = Some(1);
     let single = Collection::create(dir.path().join("single"), "single", cfg, 4000).unwrap();
     assert!(bulk(&single, &data.base, 0).is_success());
-    assert_eq!(single.info().unwrap().entry_point_count, 1);
+    assert_eq!(single.entry_points().unwrap().len(), 1);
     let recall_single = recall_at_k(&single, &data.queries, 10, 32);
 
     assert!(
@@ -1058,6 +944,6 @@ fn clustered_l2_data_stays_navigable_with_multiple_entry_points() {
     // The entry-point set survives a restart.
     drop(multi);
     let reopened = Collection::open(dir.path().join("multi")).unwrap();
-    assert_eq!(reopened.info().unwrap().entry_point_count, 64);
+    assert_eq!(reopened.entry_points().unwrap().len(), 64);
     reopened.verify_graph().unwrap();
 }

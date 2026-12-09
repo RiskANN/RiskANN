@@ -5,7 +5,7 @@
 //! Each collection owns one `std::sync::RwLock<IndexState>` that guards the
 //! memory-mapped store, the id map and the entry point together.
 //!
-//! * Searches, exact searches, vector reads and `info()` take the **read**
+//! * Searches, exact searches and vector reads take the **read**
 //!   lock and run concurrently with each other.
 //! * Upserts take the **write** lock for the whole insert (vector write,
 //!   graph search, pruning, reverse edges, metadata persist), so a reader can
@@ -45,7 +45,7 @@ use crate::ingest::{
 };
 use crate::limits::{
     DEFAULT_EF_SEARCH, DEFAULT_ENTRY_POINTS, MAX_ALPHA, MAX_COLLECTION_NAME, MAX_DIM,
-    MAX_EF_SEARCH, MAX_ENTRY_POINTS, MAX_EXTERNAL_ID_BYTES, MAX_GRAPH_SNAPSHOT,
+    MAX_EF_SEARCH, MAX_ENTRY_POINTS, MAX_EXTERNAL_ID_BYTES,
     MAX_INITIAL_CAPACITY, MAX_K, MAX_L_BUILD, MAX_R, MIN_ALPHA,
 };
 use riskann_core::distances::{DistanceMetric, squared_norm};
@@ -298,8 +298,6 @@ pub struct QueryOptions {
     pub k: usize,
     pub ef_search: usize,
     pub include_vectors: bool,
-    /// Record the order in which graph nodes were expanded.
-    pub trace: bool,
 }
 
 impl QueryOptions {
@@ -309,7 +307,6 @@ impl QueryOptions {
             k,
             ef_search: ef_search.unwrap_or_else(|| k.max(DEFAULT_EF_SEARCH)),
             include_vectors: false,
-            trace: false,
         }
     }
 
@@ -342,7 +339,7 @@ pub struct SearchHit {
 
 /// Per-query counters. `duration_us` is measured inside the engine: it
 /// includes validation, lock acquisition, graph traversal and result
-/// assembly, but not HTTP parsing or JSON serialisation.
+/// assembly.
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 pub struct QueryStats {
     pub visited_nodes: usize,
@@ -356,42 +353,6 @@ pub struct QueryStats {
 pub struct SearchResponse {
     pub hits: Vec<SearchHit>,
     pub stats: QueryStats,
-    /// Present only for approximate searches with `trace = true`.
-    pub trace: Option<SearchTrace>,
-}
-
-/// How an approximate search walked the graph: the entry point and every
-/// expanded node, in expansion order. Used by the console visualisation.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct SearchTrace {
-    /// Primary entry point.
-    pub entry_point: u32,
-    /// Every entry point the search started from.
-    pub entry_points: Vec<u32>,
-    pub expanded: Vec<u32>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct GraphNode {
-    pub internal_id: u32,
-    pub id: String,
-    pub vector: Vec<f32>,
-}
-
-/// Nodes `0..min(limit, count)` with their vectors and the edges between
-/// them (edges to nodes outside the snapshot are omitted).
-#[derive(Debug, Clone, Serialize)]
-pub struct GraphSnapshot {
-    pub collection: String,
-    pub metric: DistanceMetric,
-    pub dim: usize,
-    pub r: usize,
-    pub count: u32,
-    pub entry_point: Option<u32>,
-    pub entry_points: Vec<u32>,
-    pub nodes: Vec<GraphNode>,
-    pub edges: Vec<[u32; 2]>,
-    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -406,25 +367,6 @@ pub struct VectorRecord {
     pub id: String,
     pub internal_id: u32,
     pub vector: Vec<f32>,
-}
-
-/// Safe-to-expose collection summary (no filesystem paths).
-#[derive(Debug, Clone, Serialize)]
-pub struct CollectionInfo {
-    pub name: String,
-    pub dim: usize,
-    pub metric: DistanceMetric,
-    pub r: usize,
-    pub alpha: f32,
-    pub l_build: usize,
-    pub count: u32,
-    pub capacity: u32,
-    pub entry_point: Option<u32>,
-    pub entry_point_count: usize,
-    pub format_version: u32,
-    /// `"ready"`, or `"ingesting"` while an ingestion job is running.
-    pub index_state: &'static str,
-    pub disk_bytes: u64,
 }
 
 /// Validates a collection name: 1–64 characters from `[A-Za-z0-9_-]`.
@@ -590,22 +532,11 @@ impl VectorScratch {
     }
 }
 
-/// Decrements the active-ingestion counter on drop (also on panic).
-struct IngestionGuard<'a>(&'a AtomicUsize);
-
-impl Drop for IngestionGuard<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
 pub struct Collection {
     name: String,
     dir: PathBuf,
     config: CollectionConfig,
     state: RwLock<IndexState>,
-    deleted: AtomicBool,
-    active_ingestions: AtomicUsize,
 }
 
 impl std::fmt::Debug for Collection {
@@ -657,8 +588,6 @@ impl Collection {
                 dir,
                 config,
                 state: RwLock::new(state),
-                deleted: AtomicBool::new(false),
-                active_ingestions: AtomicUsize::new(0),
             }),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(dir);
@@ -814,8 +743,6 @@ impl Collection {
             dir,
             config,
             state: RwLock::new(state),
-            deleted: AtomicBool::new(false),
-            active_ingestions: AtomicUsize::new(0),
         })
     }
 
@@ -837,21 +764,6 @@ impl Collection {
         &self.dir
     }
 
-    pub fn is_deleted(&self) -> bool {
-        self.deleted.load(Ordering::SeqCst)
-    }
-
-    /// Marks the collection deleted, then waits for in-flight writers to
-    /// finish (by acquiring the write lock once). Running ingestion stops at
-    /// its next record; later persists are refused.
-    pub fn mark_deleted_and_wait(&self) {
-        self.deleted.store(true, Ordering::SeqCst);
-        let _guard = match self.state.write() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-    }
-
     fn read_state(&self) -> Result<RwLockReadGuard<'_, IndexState>, EngineError> {
         self.state.read().map_err(|_| {
             EngineError::Internal("collection lock poisoned by an earlier panic".into())
@@ -864,20 +776,8 @@ impl Collection {
         })
     }
 
-    fn check_not_deleted(&self) -> Result<(), EngineError> {
-        if self.is_deleted() {
-            Err(EngineError::Cancelled(format!(
-                "collection '{}' was deleted",
-                self.name
-            )))
-        } else {
-            Ok(())
-        }
-    }
-
     /// Flushes the mappings, then atomically rewrites metadata.
     fn persist_locked(&self, state: &IndexState) -> Result<(), EngineError> {
-        self.check_not_deleted()?;
         state.store.flush()?;
         write_metadata(&self.dir, state)?;
         tracing::trace!(collection = %self.name, vectors = state.len(), "data flushed and metadata persisted");
@@ -923,27 +823,15 @@ impl Collection {
         Ok(self.len()? == 0)
     }
 
-    pub fn info(&self) -> Result<CollectionInfo, EngineError> {
-        let state = self.read_state()?;
-        Ok(CollectionInfo {
-            name: self.name.clone(),
-            dim: self.config.dim,
-            metric: self.config.metric,
-            r: self.config.r,
-            alpha: self.config.alpha,
-            l_build: self.config.effective_l_build(),
-            count: state.len(),
-            capacity: state.store.capacity(),
-            entry_point: state.medoid,
-            entry_point_count: state.entry_points.len(),
-            format_version: FORMAT_VERSION,
-            index_state: if self.active_ingestions.load(Ordering::SeqCst) > 0 {
-                "ingesting"
-            } else {
-                "ready"
-            },
-            disk_bytes: state.store.disk_usage_bytes(),
-        })
+    /// Slots allocated in the data files (grows on demand).
+    pub fn capacity(&self) -> Result<u32, EngineError> {
+        Ok(self.read_state()?.store.capacity())
+    }
+
+    /// The search entry points; the first is the medoid. Empty iff the
+    /// collection is empty.
+    pub fn entry_points(&self) -> Result<Vec<u32>, EngineError> {
+        Ok(self.read_state()?.entry_points.clone())
     }
 
     /// Returns the stored vector for an external id.
@@ -1050,22 +938,20 @@ impl Collection {
         let state = self.read_state()?;
         let n = state.len() as usize;
         let mut stats = QueryStats::default();
-        let mut trace = None;
         let hits = if n == 0 {
             Vec::new()
         } else {
-            let entry = state.medoid.ok_or_else(|| {
-                EngineError::Corrupt("non-empty collection has no entry point".into())
-            })?;
+            if state.medoid.is_none() {
+                return Err(EngineError::Corrupt("non-empty collection has no entry point".into()));
+            }
             let metric = self.config.metric;
             let store = &state.store;
             // Options were validated above (1 <= k <= ef_search), so the
-            // beam search runs directly; `trace` decides whether the
-            // expansion order is recorded.
+            // beam search runs directly.
             let config = BeamSearchConfig {
                 ef: options.ef_search,
                 num_nodes: n,
-                collect_expanded: options.trace,
+                collect_expanded: false,
             };
             let mut out = beam_search_with_prefetch(
                 &state.entry_points,
@@ -1079,13 +965,6 @@ impl Collection {
                 |ids| store.prefetch_vectors(ids).map_err(|e| prefetch_err(ids, e)),
             )?;
             out.results.truncate(options.k);
-            if options.trace {
-                trace = Some(SearchTrace {
-                    entry_point: entry,
-                    entry_points: state.entry_points.clone(),
-                    expanded: out.expanded.iter().map(|c| c.id).collect(),
-                });
-            }
             stats.visited_nodes = out.stats.visited_nodes;
             stats.expanded_nodes = out.stats.expanded_nodes;
             stats.distance_computations = out.stats.distance_computations;
@@ -1105,7 +984,7 @@ impl Collection {
             duration_us = stats.duration_us,
             "search executed"
         );
-        Ok(SearchResponse { hits, stats, trace })
+        Ok(SearchResponse { hits, stats })
     }
 
     /// Exact brute-force k-NN: scans every live vector with the same metric
@@ -1162,60 +1041,12 @@ impl Collection {
             duration_us = stats.duration_us,
             "search executed"
         );
-        Ok(SearchResponse {
-            hits,
-            stats,
-            trace: None,
-        })
+        Ok(SearchResponse { hits, stats })
     }
 
     // ------------------------------------------------------------------
     // Writes
     // ------------------------------------------------------------------
-
-    /// Snapshot of the first `limit` live nodes and the edges among them,
-    /// for visualisation (`GET /collections/{name}/graph`).
-    pub fn graph_snapshot(&self, limit: usize) -> Result<GraphSnapshot, EngineError> {
-        if limit == 0 || limit > MAX_GRAPH_SNAPSHOT {
-            return Err(EngineError::invalid(
-                "limit",
-                format!("must be in 1..={MAX_GRAPH_SNAPSHOT}"),
-            ));
-        }
-        let state = self.read_state()?;
-        let count = state.len();
-        let m = (limit as u64).min(count as u64) as u32;
-        let mut nodes = Vec::with_capacity(m as usize);
-        let mut edges = Vec::new();
-        for id in 0..m {
-            let ext = state
-                .external_ids
-                .get(id as usize)
-                .ok_or_else(|| EngineError::Corrupt(format!("node {id} has no external id")))?;
-            nodes.push(GraphNode {
-                internal_id: id,
-                id: ext.clone(),
-                vector: state.store.read_vector_cow(id)?.to_vec(),
-            });
-            for e in state.store.read_edges(id)? {
-                if e < m {
-                    edges.push([id, e]);
-                }
-            }
-        }
-        Ok(GraphSnapshot {
-            collection: self.name.clone(),
-            metric: self.config.metric,
-            dim: self.config.dim,
-            r: self.config.r,
-            count,
-            entry_point: state.medoid,
-            entry_points: state.entry_points.clone(),
-            nodes,
-            edges,
-            truncated: m < count,
-        })
-    }
 
     /// Inserts a new vector or updates the vector of an existing external
     /// id (same internal id), links it into the graph and persists.
@@ -1224,7 +1055,6 @@ impl Collection {
         self.validate_vector(vector, "vector")?;
         let started = Instant::now();
         let mut state = self.write_state()?;
-        self.check_not_deleted()?;
         let outcome = self.insert_locked(&mut state, external_id, vector)?;
         self.persist_locked(&state)?;
         drop(state);
@@ -1284,8 +1114,8 @@ impl Collection {
             state.entry_points = vec![id];
         } else if state.entry_points.len() < self.entry_point_target(state.len()) {
             // Collections built by single upserts: early vectors become extra
-            // entry points until the target is reached. Ingestion jobs
-            // re-select a well-spread set with farthest-point sampling.
+            // entry points until the target is reached. Ingestion
+            // re-selects a well-spread set with farthest-point sampling.
             state.entry_points.push(id);
         }
         Ok(UpsertOutcome {
@@ -1502,15 +1332,13 @@ impl Collection {
     where
         I: IntoIterator<Item = SourceItem>,
     {
-        self.active_ingestions.fetch_add(1, Ordering::SeqCst);
-        let _guard = IngestionGuard(&self.active_ingestions);
         let mut summary = IngestSummary::default();
         let checkpoint_every = options.checkpoint_every.max(1);
 
         let mut state = match self.write_state() {
             Ok(s) => s,
             Err(e) => {
-                summary.fail(client_safe(&e));
+                summary.fail(e.to_string());
                 return summary;
             }
         };
@@ -1625,10 +1453,6 @@ impl Collection {
     {
         // Phase 1: validate and store vectors (not yet linked).
         for item in source {
-            if self.is_deleted() {
-                summary.fail("collection was deleted during ingestion".into());
-                return;
-            }
             let (line, record) = match self.admit(item, on_error, progress, summary) {
                 Ok(Some(x)) => x,
                 Ok(None) => continue,
@@ -1667,7 +1491,7 @@ impl Collection {
                 }
                 Err(e) => {
                     tracing::error!(collection = %self.name, line, error = %e, "bulk build write failed");
-                    summary.fail(format!("line {line}: {}", client_safe(&e)));
+                    summary.fail(format!("line {line}: {e}"));
                     break;
                 }
             }
@@ -1696,11 +1520,11 @@ impl Collection {
         };
         if let Err(e) = linked {
             tracing::error!(collection = %self.name, error = %e, "bulk graph build failed");
-            summary.fail(client_safe(&e));
+            summary.fail(e.to_string());
         }
         if let Err(e) = self.persist_locked(state) {
             tracing::error!(collection = %self.name, error = %e, "persisting bulk build failed");
-            summary.fail(client_safe(&e));
+            summary.fail(e.to_string());
         }
         if let Some(c) = StorageBackend::cache_stats(&state.store) {
             tracing::info!(
@@ -1748,9 +1572,6 @@ impl Collection {
         let dim = self.config.dim;
         let (mut start, mut size) = (0usize, 1usize);
         while start < order.len() {
-            if self.is_deleted() {
-                return Err(EngineError::Cancelled("collection was deleted during ingestion".into()));
-            }
             let batch = &order[start..(start + size).min(order.len())];
 
             // 1. search (reads only)
@@ -1867,11 +1688,6 @@ impl Collection {
             if is_entry[id as usize] {
                 continue;
             }
-            if self.is_deleted() {
-                return Err(EngineError::Cancelled(
-                    "collection was deleted during ingestion".into(),
-                ));
-            }
             buf.copy_from_slice(state.store.read_vector_cow(id)?.as_ref());
             self.link_node(state, id, &buf, &mut scratch)?;
             let linked = progress.nodes_linked.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1915,14 +1731,10 @@ impl Collection {
             let mut state = match self.write_state() {
                 Ok(s) => s,
                 Err(e) => {
-                    summary.fail(client_safe(&e));
+                    summary.fail(e.to_string());
                     return;
                 }
             };
-            if self.is_deleted() {
-                summary.fail("collection was deleted during ingestion".into());
-                return;
-            }
             match self.insert_locked(&mut state, &record.id, &record.vector) {
                 Ok(o) if o.created => {
                     summary.inserted += 1;
@@ -1934,14 +1746,14 @@ impl Collection {
                 }
                 Err(e) => {
                     tracing::error!(collection = %self.name, line, error = %e, "incremental insert failed");
-                    summary.fail(format!("line {line}: {}", client_safe(&e)));
+                    summary.fail(format!("line {line}: {e}"));
                     break;
                 }
             }
             dirty += 1;
             if dirty >= checkpoint_every {
                 if let Err(e) = self.persist_locked(&state) {
-                    summary.fail(client_safe(&e));
+                    summary.fail(e.to_string());
                     return;
                 }
                 tracing::debug!(collection = %self.name, vectors = state.len(), "ingestion checkpoint persisted");
@@ -1975,28 +1787,20 @@ impl Collection {
                                 );
                                 state.entry_points = entries;
                             }
-                            Err(e) => summary.fail(client_safe(&e)),
+                            Err(e) => summary.fail(e.to_string()),
                         }
                     }
                     if let Err(e) = self.persist_locked(&state) {
-                        summary.fail(client_safe(&e));
+                        summary.fail(e.to_string());
                     }
                 }
-                Err(e) => summary.fail(client_safe(&e)),
+                Err(e) => summary.fail(e.to_string()),
             }
         }
     }
 }
 
 /// Client-safe text for an error raised during ingestion.
-fn client_safe(e: &EngineError) -> String {
-    if e.is_client_error() || matches!(e, EngineError::Cancelled(_)) {
-        e.to_string()
-    } else {
-        "internal storage error (see server logs)".into()
-    }
-}
-
 fn resolve_external_ids(meta: &MetadataFile) -> Result<Vec<String>, EngineError> {
     let count = meta.next_id as usize;
     if let Some(ids) = &meta.external_ids {

@@ -54,7 +54,7 @@ fn map_file(file: &File, context: &str) -> Result<MmapMut, StorageError> {
     // * `DiskStore` never changes a file's length while a mapping of it is
     //   alive: `grow_mapping` drops the old mapping before `set_len`.
     // * All access goes through bounds-checked slices of `mmap.len()` bytes.
-    // Modifying collection files externally while the server runs is
+    // Modifying collection files externally while a collection is open is
     // unsupported and documented as such.
     let mapped = unsafe { MmapMut::map_mut(file) };
     mapped.map_err(io_err(format!("mmap {context}")))
