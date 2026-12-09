@@ -103,6 +103,8 @@ pub struct CacheDelta {
     pub capacity_pages: usize,
     pub page_size: usize,
     pub shards: usize,
+    /// Page-buffer memory held by the cache at the end of the phase.
+    pub buffer_bytes: usize,
 }
 
 impl CacheDelta {
@@ -154,6 +156,7 @@ pub fn delta(a: &Snapshot, b: &Snapshot, ops: u64) -> PhaseIo {
             capacity_pages: end.capacity_pages,
             page_size: end.page_size,
             shards: end.shards,
+            buffer_bytes: end.buffer_bytes,
         }
     });
     PhaseIo {
@@ -232,6 +235,8 @@ impl PhaseIo {
                 "write_wait_secs": c.write_wait_us as f64 / 1e6,
                 "io_wait_fraction": self.io_wait_fraction(),
                 "resident_pages_at_end": c.resident_pages,
+                "resident_bytes_at_end": c.resident_pages * c.page_size,
+                "buffer_bytes_at_end": c.buffer_bytes,
             })
         });
         json!({

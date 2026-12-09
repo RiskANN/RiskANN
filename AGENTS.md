@@ -26,7 +26,8 @@ reverted on its own.
 | 4a. Concurrent adjacency writes in storage | `321b404` | Prerequisite for 4c |
 | 4b. No I/O under cache locks; per-page stale check; io_uring ring pool | `b4d4056` | 16-thread direct-io build 65.5 s → 12.9 s |
 | 4c. Batch-parallel bulk build | `94f06e7` | 50k × 128: 100 s → 5.3 s at equal recall |
-| 5. Bench streams synthetic base vectors into the build | `fb98f22` | 300k × 128: peak RSS 760 → 445 MB; output byte-identical |
+| 5. Bench streams synthetic base vectors into the build | `fb98f22` | 300k × 128: peak RSS 743 → 436 MiB; output byte-identical |
+| 6. Cache page buffers from a recycling slab pool | (this commit) | 300k × 128, 256 MiB cache: peak RSS 435 → 263 MiB; 50k, 8 MiB cache: 97 → 39 MiB; output byte-identical |
 
 The original problem and its measurement: with `O_DIRECT`, every 128–256 byte
 record access was a 4 KiB transfer, every write a 4 KiB read-modify-write, and
@@ -42,6 +43,7 @@ pair it compared.
 | mmap backend | `crates/storage/src/memory.rs` (`DiskStore`) |
 | Record layer shared by file backends | `crates/storage/src/paged.rs` (`PagedStore<F>`) |
 | Page cache | `crates/storage/src/cache.rs` (`CachedFiles`, `CacheConfig`) |
+| Page buffers | `crates/storage/src/aligned.rs` (`AlignedBuffer`, `PagePool`) |
 | Page I/O | `crates/storage/src/block.rs` (`BlockFile`, `PosixFile`), `uring.rs` (`UringFile`) |
 | Backend aliases | `buffered.rs`, `buffered_direct.rs`, `uring.rs` |
 | Beam search with prefetch hook | `crates/core/src/vamana.rs` (`beam_search_with_prefetch`) |
@@ -66,6 +68,9 @@ raw bytes.
   `Shard::written_since(key, seen)` is false. Pages being written back after
   eviction are *in transit*; a miss on one must wait, never read the file.
   Removing either check reintroduces a lost-write race (see verification).
+- Cache page buffers come from the cache's `PagePool`, never one
+  `AlignedBuffer::new` per page: glibc places page-aligned pages 8 KiB
+  apart, doubling the cache's memory (measured).
 - `flush` waits for in-transit write-backs before syncing; dirty pages are
   written on flush, eviction and drop. The engine flushes before writing
   `metadata.json`; that ordering is the durability guarantee.
@@ -180,79 +185,73 @@ scan (all queries per pass over the base) and store it.
 **Blockers found so far** (they set the order of the open items below):
 - Only JSONL ingestion exists; as JSON text a 100M × 96 set is roughly 10×
   the binary size, and parsing it dominates. A binary reader is needed.
-- **Each cached page costs two pages of RAM.** Every 4 KiB frame is its own
-  `alloc_zeroed(4096, align 4096)`; glibc places such blocks 8 KiB apart
-  (measured: 16 384 pages → 128 MiB RSS). Misses allocate and evictions
-  free, so with 16 build threads and an 8 MiB cache linking also shows
-  30–50 MB of transient heap (released after the build). Once the data
-  exceeds the cache, a 256 MiB budget therefore costs ~512 MiB.
 - **Id maps: 124 B per vector** (`external_ids: Vec<String>` + `id_map:
   HashMap<String, u32>`, ids `v0…`, measured alone at 100k and 300k), i.e.
   ~12.4 GB at 100M vectors, plus a transient while the HashMap resizes (old
   and new tables at once; not measured).
-
-**Memory accounting** (peak RSS of `riskann-bench`, n=300k, dim 128,
-256 MiB cache, 16 threads, io-uring + direct-io, 2026-12-09). `peak_rss_kb`
-is in KiB (the kernel's "kB"):
-
-| Part | How measured | RSS |
-|---|---|---|
-| Cached pages | 46 875 resident pages (bench cache stats) × 4 KiB | 183 MiB |
-| Allocator waste on them | pages placed 8 KiB apart | +183 MiB |
-| Id maps | same structures built alone for 300k ids | 36 MiB |
-| Baseline + build buffers | remainder (24 MiB already at t = 0.1 s) | ~31 MiB |
-| Total | measured peak | 432 MiB |
-
-The data (300k × 640 B = 183 MiB of pages) fitted in the cache, so the
-cache never reached its budget. Budget for a run as roughly
-`2 × cache + 124 B × n + ~30 MiB` until the slab fix lands, then
-`cache + 124 B × n + ~30 MiB`.
 - `select_entry_points` makes one full scan per entry point (64 by default):
   at 38 GB of vectors and a cache smaller than the data, ~2.4 TB of reads.
 - Build with an undersized cache: 300k × 128 with a 32 MiB cache at 16
   threads (io-uring + direct-io, btrfs) had not finished after 10 min at
-  ~1.8 cores busy (observed 2026-12-09, run stopped). A build at 50–100M with
-  the cache a fraction of the data needs the partitioned build.
+  ~1.8 cores busy (observed 2026-12-09, run stopped); 50k with an 8 MiB
+  cache takes ~200 s and reads ~406 pages per insert. A build at 50–100M
+  with the cache a fraction of the data needs the partitioned build.
+- Fixed in step 6: each cached page cost two pages of RAM (one
+  `alloc_zeroed(4096, align 4096)` per page, placed 8 KiB apart by glibc;
+  16 384 pages → 128 MiB RSS), and misses/evictions churned the heap.
+
+**Memory accounting** (peak RSS of `riskann-bench`, n=300k, dim 128,
+256 MiB cache, 16 threads, io-uring + direct-io, btrfs, 2026-12-09).
+`peak_rss_kb` is in KiB (the kernel's "kB"):
+
+| Part | How measured | Before step 6 | After |
+|---|---|---|---|
+| Cache page buffers | resident pages × 4 KiB (bench); after: `buffer_bytes_at_end` | 183 MiB + ~183 MiB gaps | 184 MiB |
+| Id maps | same structures built alone for 300k ids | 36 MiB | 36 MiB |
+| Baseline + build buffers | remainder | ~30 MiB | ~44 MiB |
+| Total | measured peak (two runs) | 435 / 430 MiB | 263 / 264 MiB |
+
+The data (300k × 640 B = 183 MiB of pages) fitted in the cache, so the
+cache never reached its budget. Only the totals are exact: before step 6
+small allocations evidently reused some of the gaps between pages, so the
+old split overstates the waste and understates the remainder. Budget a run
+as roughly `cache + 124 B × n + ~50 MiB`, plus a few MiB of pages in
+flight (50k, 8 MiB cache, 16 threads: pool peak 14–15 MiB).
 
 ## Open items (not started, in suggested order)
 
-1. **Cache frames from a slab**: allocate each shard's frames as one
-   page-aligned block and reuse a victim's buffer for the page replacing it
-   (pool the buffers of unlocked loads too). Expected: cache RSS ≈ pages
-   held instead of 2×. Touches `cache.rs`: run the mutation tests. Verify
-   with the accounting above: same run, cache share should drop from
-   366 MiB to ~183 MiB.
-1b. **Memory breakdown in `riskann-bench`**: report cache bytes held
-   (resident pages × page size), the heap the cache actually uses, an
-   id-map estimate, and peak RSS in MiB, so the table above comes from
-   every run instead of a manual decomposition.
-2. **Binary dataset reader**: stream `.fbin` / `.u8bin` / `.i8bin` (header
+1. **Binary dataset reader**: stream `.fbin` / `.u8bin` / `.i8bin` (header
    `u32 n, u32 dim`, then row-major data) and `.fvecs` / `.bvecs` into
    ingestion as `SourceItem`s, converting to f32, with a first-N limit; and
    `riskann-bench run --base FILE --queries FILE [--gt FILE]` using the
    published ground truth (big-ann format: `u32 n, u32 k`, n×k `u32` ids,
    then n×k `f32` distances). Verify the formats on a real file first.
-3. **Bounded per-vector engine memory** (124 B per vector, see above):
+2. **Bounded per-vector engine memory** (124 B per vector, see above):
    e.g. implicit dense ids (external id = index) for numeric
    datasets, or an on-disk id map.
-4. **Parallelise entry-point selection** (`select_entry_points` scans all
+3. **Parallelise entry-point selection** (`select_entry_points` scans all
    vectors once per entry point, single-threaded); now the largest serial part
    of a bulk build, and a blocker at 100M (see above). Consider sampling.
-5. **Partitioned build** (build memory-sized partitions and merge) for data far
+4. **Partitioned build** (build memory-sized partitions and merge) for data far
    larger than the cache, where random page reads dominate even in parallel.
-6. **Beam width W > 1** (expand several frontier nodes per step, as in
+5. **Beam width W > 1** (expand several frontier nodes per step, as in
    DiskANN) to enlarge I/O batches within one search. Changes results; needs
    the recall check above.
+6. **Rest of the memory breakdown in `riskann-bench`**: the bench now writes
+   `resident_bytes_at_end` and `buffer_bytes_at_end` per phase; still
+   missing are an id-map estimate and a console line with peak RSS in MiB,
+   so the accounting table above comes from every run.
 
 ## Working conventions
 
 - Commit each step separately with measured before/after numbers in the
   message; do not push or open pull requests unless asked.
 - **Update this file before every commit, in the same commit**: the status
-  table (step, commit, result; amend the hash in a follow-up only if it
-  cannot be known), new measurements and findings, the blockers, and the
-  open items (mark done, reorder, add what was found). A commit must never
-  leave AGENTS.md describing an older state of the branch.
+  table (step, commit, result), new measurements and findings, the blockers,
+  and the open items (mark done, reorder, add what was found). A commit
+  cannot contain its own hash: its row says `(this commit)`, and the next
+  commit replaces that with the hash. A commit must never leave AGENTS.md
+  describing an older state of the branch.
 - Report results with their conditions (backend, filesystem, cache size, n,
   dim, threads) and say when a number is an estimate.
 - Keep `README.md` in step with behaviour (environment variables, bench

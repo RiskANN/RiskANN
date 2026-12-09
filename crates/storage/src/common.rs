@@ -129,6 +129,10 @@ pub struct CacheStats {
     pub shards: usize,
     pub resident_pages: usize,
     pub dirty_pages: usize,
+    /// Memory held for page buffers: cached pages, pages being loaded or
+    /// written back, and free pages kept for reuse. Grows to the most pages
+    /// ever alive at once; never returned while the store is open.
+    pub buffer_bytes: usize,
 }
 
 impl CacheStats {

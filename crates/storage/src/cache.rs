@@ -23,6 +23,9 @@
 //!   victim is taken out of the shard as *in transit* and written back by
 //!   the evicting thread after it releases the lock; a miss on an in-transit
 //!   page waits for the write-back instead of reading the stale file.
+//! * **Pooled buffers.** Page buffers come from a [`PagePool`] (slabs,
+//!   recycled on drop) rather than one allocation each, which glibc would
+//!   place two pages apart and which churned on every miss and eviction.
 //! * **No stale installs.** A page loaded without the lock is installed only
 //!   if that page was not written to disk meanwhile (each shard logs its
 //!   recent write-backs, start and end); otherwise it is re-read. Without
@@ -30,7 +33,7 @@
 //!   and lose the write. The check is per page: a shard-wide counter made
 //!   unrelated evictions discard prefetched pages.
 
-use crate::aligned::AlignedBuffer;
+use crate::aligned::{AlignedBuffer, PagePool};
 use crate::block::{round_up, BlockFile, ReadRequest};
 use crate::common::{CacheStats, StorageError};
 use std::collections::{HashMap, VecDeque};
@@ -233,6 +236,8 @@ pub(crate) struct CachedFiles<F: BlockFile> {
     lens: [u64; 2],
     page: usize,
     buf_align: usize,
+    /// Every page buffer (cached, loading, in transit) comes from here.
+    pool: PagePool,
     shards: Box<[Mutex<Shard>]>,
     shard_mask: usize,
     frames_per_shard: usize,
@@ -276,6 +281,7 @@ impl<F: BlockFile> CachedFiles<F> {
             lens,
             page,
             buf_align,
+            pool: PagePool::new(page, buf_align)?,
             shards: (0..shards).map(|_| Mutex::new(Shard::default())).collect(),
             shard_mask: shards - 1,
             frames_per_shard,
@@ -342,7 +348,7 @@ impl<F: BlockFile> CachedFiles<F> {
     }
 
     fn load_page(&self, file: usize, page_no: u64) -> Result<AlignedBuffer, StorageError> {
-        let mut buf = AlignedBuffer::new(self.page, self.buf_align)?;
+        let mut buf = self.pool.get()?;
         let t = Instant::now();
         self.files[file].read_at(&mut buf, page_no * self.page as u64, self.page_valid(file, page_no))?;
         self.stats.read_wait_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
@@ -530,7 +536,7 @@ impl<F: BlockFile> CachedFiles<F> {
                         self.stats.misses.fetch_add(1, Relaxed);
                         if whole_page {
                             let (i, evicted) =
-                                self.install(&mut s, key, AlignedBuffer::new(self.page, self.buf_align)?, true);
+                                self.install(&mut s, key, self.pool.get()?, true);
                             modify(&mut s, i);
                             drop(s);
                             return self.finish_eviction(evicted);
@@ -611,7 +617,7 @@ impl<F: BlockFile> CachedFiles<F> {
         }
         let mut bufs = missing
             .iter()
-            .map(|_| AlignedBuffer::new(self.page, self.buf_align))
+            .map(|_| self.pool.get())
             .collect::<Result<Vec<_>, _>>()?;
         {
             let mut requests: Vec<ReadRequest<'_>> = bufs
@@ -793,6 +799,7 @@ impl<F: BlockFile> CachedFiles<F> {
             shards: self.shards.len(),
             resident_pages: resident,
             dirty_pages: dirty,
+            buffer_bytes: self.pool.allocated_bytes(),
         }
     }
 }

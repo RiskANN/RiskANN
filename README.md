@@ -1113,7 +1113,7 @@ Example: `cargo build --release -p server --no-default-features --features io-ur
 
 The three file backends share one record layer over a write-back page cache (`crates/storage/src/{block,cache,paged}.rs`):
 - **Pages, not records.** A cached page serves every record on it; writing a record into a cached page needs no read-modify-write; adjacent dirty pages are written back as one transfer.
-- **Bounded.** At most `RISKANN_CACHE_MB` per collection, CLOCK eviction with cold insertion (a single scan does not flush pages used twice).
+- **Bounded.** At most `RISKANN_CACHE_MB` of cached pages per collection, CLOCK eviction with cold insertion (a single scan does not flush pages used twice). Page buffers come from ~1 MiB slabs and are reused, so the memory used is about the pages held plus the few being read or written back at that moment (allocated one by one, glibc spent two pages per cached page).
 - **Durability unchanged.** Writes reach the files on `flush` (the engine flushes before every metadata write), on eviction, and when the collection is closed.
 - **Batched reads.** Searches announce each batch of nodes they are about to score; missing pages are read in one submission (concurrently with io_uring).
 - **Concurrency.** Pages are updated under per-shard locks, but no disk I/O happens while a lock is held: misses load pages unlocked, and an evicted dirty page is written back by the evicting thread after it releases the lock (other threads wait for that page). io_uring uses a pool of rings per file (one per core). This is what lets the parallel build (§5.3) keep many reads in flight.
@@ -1320,7 +1320,7 @@ Build, exact baseline, every measured `ef_search` pass, reload and the cold pass
 | `disk_bytes` | Size of the collection directory (data + JSON files) |
 | `reload_ms`, `reload_results_identical` | Reopen time and consistency check |
 | `peak_rss_kb` | Process high-water mark (includes the queries, the engine's id maps, the storage cache and touched mmap pages; not the base vectors) |
-| `sweep[].io`, `io.{build,exact_baseline,reload}`, `io.cold_search.io` | Per phase: `wall_secs`, `ops`, `cpu_secs`, `cpu_utilization` (1.0 = one core; omitted below 0.5 s), `proc_io` (device read/write bytes and syscalls, totals and per op), `cache` (hit ratio, hits, misses, page reads per op, prefetched pages and mean batch, pages written, write I/Os, evictions, read/write wait seconds, `io_wait_fraction`) |
+| `sweep[].io`, `io.{build,exact_baseline,reload}`, `io.cold_search.io` | Per phase: `wall_secs`, `ops`, `cpu_secs`, `cpu_utilization` (1.0 = one core; omitted below 0.5 s), `proc_io` (device read/write bytes and syscalls, totals and per op), `cache` (hit ratio, hits, misses, page reads per op, prefetched pages and mean batch, pages written, write I/Os, evictions, read/write wait seconds, `io_wait_fraction`, and at the end of the phase `resident_pages_at_end`, `resident_bytes_at_end` and `buffer_bytes_at_end`, the page-buffer memory the cache holds) |
 | `io.storage` | `backend`, `kernel_page_cache_bypassed`, the `RISKANN_*` storage variables, and the work directory's filesystem (type, device, mount options) |
 | `io.cache_config` | Effective page size, capacity and shard count (`null` for `mmap`) |
 | `io.cold_search` | `ef_search`, `latency_us{…}`, `io` |
