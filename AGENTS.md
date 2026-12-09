@@ -180,16 +180,33 @@ scan (all queries per pass over the base) and store it.
 **Blockers found so far** (they set the order of the open items below):
 - Only JSONL ingestion exists; as JSON text a 100M × 96 set is roughly 10×
   the binary size, and parsing it dominates. A binary reader is needed.
-- **The page cache costs about twice its budget in RAM.** Every 4 KiB frame
-  is its own `alloc_zeroed(4096, align 4096)`; glibc places such blocks
-  8 KiB apart (measured: 16 384 pages → 128 MiB RSS). Misses allocate and
-  evictions free, so with 16 build threads and an 8 MiB cache linking also
-  shows 30–50 MB of transient heap (released after the build).
-- Per-vector engine memory: n=100k with an 8 MiB cache levels at 37 MB RSS
-  after loading; minus the cache (~16 MB at 2×) and the process baseline,
-  roughly 150–290 B per vector (rough; not yet measured by component),
-  mostly `external_ids: Vec<String>` and `id_map: HashMap<String, u32>`.
-  That is 15–29 GB at 100M vectors: on its own about the whole RAM.
+- **Each cached page costs two pages of RAM.** Every 4 KiB frame is its own
+  `alloc_zeroed(4096, align 4096)`; glibc places such blocks 8 KiB apart
+  (measured: 16 384 pages → 128 MiB RSS). Misses allocate and evictions
+  free, so with 16 build threads and an 8 MiB cache linking also shows
+  30–50 MB of transient heap (released after the build). Once the data
+  exceeds the cache, a 256 MiB budget therefore costs ~512 MiB.
+- **Id maps: 124 B per vector** (`external_ids: Vec<String>` + `id_map:
+  HashMap<String, u32>`, ids `v0…`, measured alone at 100k and 300k), i.e.
+  ~12.4 GB at 100M vectors, plus a transient while the HashMap resizes (old
+  and new tables at once; not measured).
+
+**Memory accounting** (peak RSS of `riskann-bench`, n=300k, dim 128,
+256 MiB cache, 16 threads, io-uring + direct-io, 2026-12-09). `peak_rss_kb`
+is in KiB (the kernel's "kB"):
+
+| Part | How measured | RSS |
+|---|---|---|
+| Cached pages | 46 875 resident pages (bench cache stats) × 4 KiB | 183 MiB |
+| Allocator waste on them | pages placed 8 KiB apart | +183 MiB |
+| Id maps | same structures built alone for 300k ids | 36 MiB |
+| Baseline + build buffers | remainder (24 MiB already at t = 0.1 s) | ~31 MiB |
+| Total | measured peak | 432 MiB |
+
+The data (300k × 640 B = 183 MiB of pages) fitted in the cache, so the
+cache never reached its budget. Budget for a run as roughly
+`2 × cache + 124 B × n + ~30 MiB` until the slab fix lands, then
+`cache + 124 B × n + ~30 MiB`.
 - `select_entry_points` makes one full scan per entry point (64 by default):
   at 38 GB of vectors and a cache smaller than the data, ~2.4 TB of reads.
 - Build with an undersized cache: 300k × 128 with a 32 MiB cache at 16
@@ -201,15 +218,21 @@ scan (all queries per pass over the base) and store it.
 
 1. **Cache frames from a slab**: allocate each shard's frames as one
    page-aligned block and reuse a victim's buffer for the page replacing it
-   (pool the buffers of unlocked loads too). Expected: RSS ≈ budget instead
-   of ≈ 2×. Touches `cache.rs`: run the mutation tests.
+   (pool the buffers of unlocked loads too). Expected: cache RSS ≈ pages
+   held instead of 2×. Touches `cache.rs`: run the mutation tests. Verify
+   with the accounting above: same run, cache share should drop from
+   366 MiB to ~183 MiB.
+1b. **Memory breakdown in `riskann-bench`**: report cache bytes held
+   (resident pages × page size), the heap the cache actually uses, an
+   id-map estimate, and peak RSS in MiB, so the table above comes from
+   every run instead of a manual decomposition.
 2. **Binary dataset reader**: stream `.fbin` / `.u8bin` / `.i8bin` (header
    `u32 n, u32 dim`, then row-major data) and `.fvecs` / `.bvecs` into
    ingestion as `SourceItem`s, converting to f32, with a first-N limit; and
    `riskann-bench run --base FILE --queries FILE [--gt FILE]` using the
    published ground truth (big-ann format: `u32 n, u32 k`, n×k `u32` ids,
    then n×k `f32` distances). Verify the formats on a real file first.
-3. **Bounded per-vector engine memory** (150–290 B per vector, see above):
+3. **Bounded per-vector engine memory** (124 B per vector, see above):
    e.g. implicit dense ids (external id = index) for numeric
    datasets, or an on-disk id map.
 4. **Parallelise entry-point selection** (`select_entry_points` scans all
