@@ -426,16 +426,60 @@ fn dist_to(
     Ok(metric.calculate(v.as_ref(), query))
 }
 
-#[inline]
-fn pair_dist(
-    store: &EngineStore,
-    metric: DistanceMetric,
-    a: u32,
-    b: u32,
-) -> Result<f32, SearchError> {
-    let va = store.read_vector_cow(a).map_err(|e| access_err(a, e))?;
-    let vb = store.read_vector_cow(b).map_err(|e| access_err(b, e))?;
-    Ok(metric.calculate(va.as_ref(), vb.as_ref()))
+/// Vectors loaded during one insertion, so that each is read from storage at
+/// most once per `link_node` call. Cleared (allocation kept) on every call;
+/// memory is bounded by the nodes one insertion touches, not by `n`.
+struct VectorScratch {
+    dim: usize,
+    slots: HashMap<u32, usize>,
+    data: Vec<f32>,
+}
+
+impl VectorScratch {
+    fn new() -> Self {
+        Self { dim: 0, slots: HashMap::new(), data: Vec::new() }
+    }
+
+    fn reset(&mut self, dim: usize) {
+        self.dim = dim;
+        self.slots.clear();
+        self.data.clear();
+    }
+
+    /// Caches `vector` as the current contents of `id`.
+    fn insert(&mut self, id: u32, vector: &[f32]) -> usize {
+        debug_assert_eq!(vector.len(), self.dim);
+        let offset = self.data.len();
+        self.data.extend_from_slice(vector);
+        self.slots.insert(id, offset);
+        offset
+    }
+
+    /// Returns the offset of `id`'s vector, reading it on first use.
+    fn load(&mut self, store: &EngineStore, id: u32) -> Result<usize, StorageError> {
+        if let Some(&offset) = self.slots.get(&id) {
+            return Ok(offset);
+        }
+        let v = store.read_vector_cow(id)?;
+        Ok(self.insert(id, v.as_ref()))
+    }
+
+    #[inline]
+    fn at(&self, offset: usize) -> &[f32] {
+        &self.data[offset..offset + self.dim]
+    }
+
+    fn pair_dist(
+        &mut self,
+        store: &EngineStore,
+        metric: DistanceMetric,
+        a: u32,
+        b: u32,
+    ) -> Result<f32, SearchError> {
+        let va = self.load(store, a).map_err(|e| access_err(a, e))?;
+        let vb = self.load(store, b).map_err(|e| access_err(b, e))?;
+        Ok(metric.calculate(self.at(va), self.at(vb)))
+    }
 }
 
 /// Decrements the active-ingestion counter on drop (also on panic).
@@ -1104,7 +1148,7 @@ impl Collection {
     ) -> Result<UpsertOutcome, EngineError> {
         if let Some(&id) = state.id_map.get(external_id) {
             state.store.write_vector(id, vector)?;
-            self.link_node(state, id, vector)?;
+            self.link_node(state, id, vector, &mut VectorScratch::new())?;
             return Ok(UpsertOutcome {
                 internal_id: id,
                 created: false,
@@ -1116,7 +1160,7 @@ impl Collection {
         state.store.write_edges(id, &[])?;
         // Link before publishing the id: the search below runs over ids
         // 0..id only; the new node becomes reachable via reverse edges.
-        self.link_node(state, id, vector)?;
+        self.link_node(state, id, vector, &mut VectorScratch::new())?;
         state.external_ids.push(external_id.to_string());
         state.id_map.insert(external_id.to_string(), id);
         if state.medoid.is_none() {
@@ -1147,6 +1191,7 @@ impl Collection {
         state: &mut IndexState,
         id: u32,
         vector: &[f32],
+        scratch: &mut VectorScratch,
     ) -> Result<(), EngineError> {
         if state.entry_points.is_empty() {
             return Ok(());
@@ -1155,6 +1200,11 @@ impl Collection {
         let r = self.config.r;
         let alpha = self.config.alpha;
         let num_nodes = state.len() as usize;
+        // Every vector this insertion touches is read from storage at most
+        // once: pruning compares each candidate with every selected node, and
+        // re-reading both vectors per pair dominated storage traffic.
+        scratch.reset(self.config.dim);
+        scratch.insert(id, vector);
 
         let forward: Vec<u32> = {
             let store = &state.store;
@@ -1166,12 +1216,15 @@ impl Collection {
             let out = beam_search(
                 &state.entry_points,
                 &cfg,
-                |n| dist_to(store, metric, n, vector),
+                |n| {
+                    let v = scratch.load(store, n).map_err(|e| access_err(n, e))?;
+                    Ok(metric.calculate(scratch.at(v), vector))
+                },
                 |n, buf| store.read_edges_into(n, buf).map_err(|e| access_err(n, e)),
             )?;
             let mut pool = out.expanded;
             pool.extend_from_slice(&out.results);
-            robust_prune(id, &pool, r, alpha, |a, b| pair_dist(store, metric, a, b))?
+            robust_prune(id, &pool, r, alpha, |a, b| scratch.pair_dist(store, metric, a, b))?
         };
         state.store.write_edges(id, &forward)?;
 
@@ -1186,16 +1239,17 @@ impl Collection {
                     if edges.len() <= r {
                         Some(edges)
                     } else {
-                        let base = store.read_vector_cow(nb)?;
+                        let base = scratch.load(store, nb)?;
                         let mut pool = Vec::with_capacity(edges.len());
                         for &e in &edges {
+                            let ev = scratch.load(store, e)?;
                             pool.push(Candidate::new(
                                 e,
-                                metric.calculate(base.as_ref(), store.read_vector_cow(e)?.as_ref()),
+                                metric.calculate(scratch.at(base), scratch.at(ev)),
                             ));
                         }
                         Some(robust_prune(nb, &pool, r, alpha, |a, b| {
-                            pair_dist(store, metric, a, b)
+                            scratch.pair_dist(store, metric, a, b)
                         })?)
                     }
                 }
@@ -1527,6 +1581,7 @@ impl Collection {
         );
         state.entry_points = entries;
         let mut buf = vec![0.0f32; self.config.dim];
+        let mut scratch = VectorScratch::new();
         for id in 0..n {
             if is_entry[id as usize] {
                 continue;
@@ -1537,7 +1592,7 @@ impl Collection {
                 ));
             }
             buf.copy_from_slice(state.store.read_vector_cow(id)?.as_ref());
-            self.link_node(state, id, &buf)?;
+            self.link_node(state, id, &buf, &mut scratch)?;
             let linked = progress.nodes_linked.fetch_add(1, Ordering::Relaxed) + 1;
             if linked % report_every == 0 {
                 tracing::info!(
