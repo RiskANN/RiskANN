@@ -7,7 +7,7 @@ use engine::ingest::{
     IngestMode, IngestOptions, IngestProgress, IngestRecord, IngestSummary, JobState, OnError,
     records_source, run_ingest_job,
 };
-use engine::{DBInfo, DistanceMetric, EngineError};
+use engine::{DBInfo, DistanceMetric, EngineError, EngineStore};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -70,6 +70,11 @@ fn internal_ids(resp: &SearchResponse) -> Vec<u32> {
 }
 
 fn bulk(c: &Collection, vectors: &[Vec<f32>], offset: usize) -> IngestSummary {
+    bulk_with_threads(c, vectors, offset, 0)
+}
+
+/// Bulk ingestion with `build_threads` (0 = one per core, 1 = sequential).
+fn bulk_with_threads(c: &Collection, vectors: &[Vec<f32>], offset: usize, build_threads: usize) -> IngestSummary {
     let recs = vectors
         .iter()
         .enumerate()
@@ -80,7 +85,7 @@ fn bulk(c: &Collection, vectors: &[Vec<f32>], offset: usize) -> IngestSummary {
         .collect();
     c.ingest(
         records_source(recs),
-        &IngestOptions::default(),
+        &IngestOptions { build_threads, ..IngestOptions::default() },
         &IngestProgress::default(),
     )
 }
@@ -439,6 +444,38 @@ fn identical_input_builds_identical_graphs() {
     }
 }
 
+#[test]
+fn parallel_build_graph_is_independent_of_thread_count() {
+    let dir = TempDir::new();
+    let data = dataset::generate(&spec(2000, 16), 0);
+    let a = create(&dir, "pa", 16, DistanceMetric::L2, 16, 2000);
+    let b = create(&dir, "pb", 16, DistanceMetric::L2, 16, 2000);
+    assert!(bulk_with_threads(&a, &data.base, 0, 2).is_success());
+    assert!(bulk_with_threads(&b, &data.base, 0, 7).is_success());
+    a.verify_graph().unwrap();
+    for id in 0..2000 {
+        assert_eq!(a.neighbors(id).unwrap(), b.neighbors(id).unwrap(), "node {id}");
+    }
+}
+
+#[test]
+fn sequential_build_remains_available_and_parallel_recall_matches_it() {
+    let dir = TempDir::new();
+    let data = dataset::generate(&spec(3000, 16), 100);
+    let seq = create(&dir, "seq", 16, DistanceMetric::L2, 16, 3000);
+    let par = create(&dir, "par", 16, DistanceMetric::L2, 16, 3000);
+    assert!(bulk_with_threads(&seq, &data.base, 0, 1).is_success());
+    assert!(bulk_with_threads(&par, &data.base, 0, 4).is_success());
+    seq.verify_graph().unwrap();
+    par.verify_graph().unwrap();
+    // The two algorithms build different graphs...
+    assert!((0..3000).any(|id| seq.neighbors(id).unwrap() != par.neighbors(id).unwrap()));
+    // ...of comparable quality.
+    let (rs, rp) = (recall_at_k(&seq, &data.queries, 10, 64), recall_at_k(&par, &data.queries, 10, 64));
+    assert!(rs >= 0.95 && rp >= 0.95, "Recall@10 at ef=64: sequential {rs}, parallel {rp}");
+    assert!((rs - rp).abs() <= 0.02, "Recall@10 at ef=64: sequential {rs}, parallel {rp}");
+}
+
 // ---------------------------------------------------------------------
 // Persistence
 // ---------------------------------------------------------------------
@@ -554,7 +591,7 @@ fn dangling_edges_from_interrupted_writes_are_removed_on_open() {
     }
     {
         // Simulate a crash after a reverse edge to unpublished id 7 was written.
-        let (mut s, _) = storage::DiskStore::open_existing(&path, 2, 4, 3).unwrap();
+        let (mut s, _) = EngineStore::open_existing(&path, 2, 4, 3).unwrap();
         s.write_edges(0, &[1, 7]).unwrap();
         s.flush().unwrap();
     }

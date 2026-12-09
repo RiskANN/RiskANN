@@ -122,11 +122,9 @@ fn sample(rng: &mut SplitMix64, dist: Distribution, centres: &[Vec<f64>], dim: u
     }
 }
 
-/// Generates `spec.n` base vectors and `n_queries` query vectors.
-/// Queries are drawn independently of the base set (they are not copies of
-/// base vectors), from the same distribution and the same cluster centres.
-pub fn generate(spec: &DatasetSpec, n_queries: usize) -> Dataset {
-    let centres: Vec<Vec<f64>> = match spec.distribution {
+/// Cluster centres of a clustered spec (empty for other distributions).
+fn centres(spec: &DatasetSpec) -> Vec<Vec<f64>> {
+    match spec.distribution {
         Distribution::Clustered { clusters } => {
             let mut rng = stream(spec.seed, STREAM_CENTRES);
             (0..clusters.max(1))
@@ -134,16 +132,67 @@ pub fn generate(spec: &DatasetSpec, n_queries: usize) -> Dataset {
                 .collect()
         }
         _ => Vec::new(),
-    };
-    let mut base_rng = stream(spec.seed, STREAM_BASE);
-    let base = (0..spec.n)
-        .map(|_| sample(&mut base_rng, spec.distribution, &centres, spec.dim))
-        .collect();
-    let mut query_rng = stream(spec.seed, STREAM_QUERIES);
-    let queries = (0..n_queries)
-        .map(|_| sample(&mut query_rng, spec.distribution, &centres, spec.dim))
-        .collect();
-    Dataset { base, queries }
+    }
+}
+
+/// Vectors of one RNG stream, produced one at a time.
+#[derive(Debug, Clone)]
+pub struct Vectors {
+    rng: SplitMix64,
+    distribution: Distribution,
+    centres: Vec<Vec<f64>>,
+    dim: usize,
+    remaining: usize,
+}
+
+impl Iterator for Vectors {
+    type Item = Vec<f32>;
+
+    fn next(&mut self) -> Option<Vec<f32>> {
+        if self.remaining == 0 {
+            return None;
+        }
+        self.remaining -= 1;
+        Some(sample(&mut self.rng, self.distribution, &self.centres, self.dim))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl ExactSizeIterator for Vectors {}
+
+fn vectors(spec: &DatasetSpec, s: u64, count: usize) -> Vectors {
+    Vectors {
+        rng: stream(spec.seed, s),
+        distribution: spec.distribution,
+        centres: centres(spec),
+        dim: spec.dim,
+        remaining: count,
+    }
+}
+
+/// The `spec.n` base vectors of [`generate`], in the same order, without
+/// holding them in memory (memory is O(clusters × dim)).
+pub fn base_vectors(spec: &DatasetSpec) -> Vectors {
+    vectors(spec, STREAM_BASE, spec.n)
+}
+
+/// The query vectors of [`generate`]. They come from their own RNG stream,
+/// so they do not depend on `spec.n`.
+pub fn query_vectors(spec: &DatasetSpec, n_queries: usize) -> Vectors {
+    vectors(spec, STREAM_QUERIES, n_queries)
+}
+
+/// Generates `spec.n` base vectors and `n_queries` query vectors.
+/// Queries are drawn independently of the base set (they are not copies of
+/// base vectors), from the same distribution and the same cluster centres.
+pub fn generate(spec: &DatasetSpec, n_queries: usize) -> Dataset {
+    Dataset {
+        base: base_vectors(spec).collect(),
+        queries: query_vectors(spec, n_queries).collect(),
+    }
 }
 
 #[cfg(test)]
@@ -178,6 +227,40 @@ mod tests {
                 .iter()
                 .all(|v| v.len() == 8 && v.iter().all(|x| x.is_finite()))
         );
+    }
+
+    #[test]
+    fn streams_match_generate() {
+        // FNV-1a over the f32 bits of base then queries, recorded before the
+        // generator became an iterator: streaming must not change the data.
+        let fingerprint = |vs: &[Vec<f32>]| {
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in vs.iter().flatten().flat_map(|x| x.to_bits().to_le_bytes()) {
+                h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+            h
+        };
+        for (distribution, expected) in [
+            (Distribution::Uniform, 0x1b2a_e31f_ab80_b70d_u64),
+            (Distribution::Gaussian, 0xdb39_2cf3_6b94_d356),
+            (Distribution::Clustered { clusters: 4 }, 0x791e_79d9_6982_4952),
+        ] {
+            let spec = DatasetSpec {
+                n: 40,
+                dim: 6,
+                seed: 9,
+                distribution,
+            };
+            let data = generate(&spec, 7);
+            let all: Vec<Vec<f32>> = data.base.iter().chain(&data.queries).cloned().collect();
+            assert_eq!(fingerprint(&all), expected, "{distribution}");
+            assert_eq!(base_vectors(&spec).collect::<Vec<_>>(), data.base);
+            assert_eq!(query_vectors(&spec, 7).collect::<Vec<_>>(), data.queries);
+            assert_eq!(base_vectors(&spec).len(), 40);
+            // Queries do not depend on n.
+            let more = DatasetSpec { n: 400, ..spec };
+            assert_eq!(query_vectors(&more, 7).collect::<Vec<_>>(), data.queries);
+        }
     }
 
     #[test]

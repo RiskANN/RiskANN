@@ -164,7 +164,7 @@ The fix for the recall failure was checked against the console's JavaScript port
 - **Server hygiene.** Request body limit, health and readiness probes, graceful shutdown.
 
 **Evaluation**
-- **`riskann-bench`.** Deterministic synthetic data, an `ef_search` sweep, Recall@K, latency p50/p95/p99, QPS, build and reload time, disk size, peak RSS, and JSON + CSV output.
+- **`riskann-bench`.** Deterministic synthetic data, an `ef_search` sweep, Recall@K, latency p50/p95/p99, QPS, build and reload time, disk size, peak RSS, per-phase I/O (device bytes, cache hit ratio, page reads, CPU utilisation, I/O wait) with a cold-cache pass, and JSON + CSV output.
 
 ## 5. Concepts primer
 
@@ -210,7 +210,11 @@ With α = 1 only strictly "uncovered" candidates survive. With α > 1 (e.g. 1.2)
 **Bulk build (empty collection):**
 1. Store all vectors.
 2. Choose the entry points: the medoid (the stored vector nearest the centroid), then further vectors by farthest-point sampling, up to `min(64, ⌈√n⌉)` (§5.6).
-3. Insert (link) every other vector in id order using the steps above.
+3. Link every other vector, in id order, with the steps above — in parallel batches by default:
+   - **Batch-parallel** (`build_threads` ≠ 1; default: one thread per core, `RISKANN_BUILD_THREADS`). Batches grow 1, 2, 4, … up to 2 % of the vectors. For each batch: (a) every member runs steps 1–3 on the graph as it was before the batch, in parallel; (b) the forward lists are written; (c) the new reverse edges are grouped by target, and each target adds all of them at once and is re-pruned once if it exceeds `r`. No step depends on thread timing, so **the graph is identical for every thread count**. Members of one batch only meet through reverse edges.
+   - **Sequential** (`build_threads = 1`): one vector at a time; each insertion sees all earlier ones. This is the original algorithm; its graphs differ from the batch-parallel ones.
+
+   Recall of the two is comparable (measured with `riskann-bench --build-threads`: e.g. 50 000 × 128 clustered L2, Recall@10 at `ef_search` 64 was 0.9645 sequential and 0.9640 parallel; build 100 s vs 5.3 s on 16 threads). Incremental ingestion and upserts are always sequential.
 
 ### 5.4 Searching the graph (beam search)
 
@@ -472,6 +476,11 @@ When the page cannot reach a RiskANN server, for example when opened as a standa
 | `RISKANN_SLOW_QUERY_MS` | `250` | Searches whose engine time is ≥ this many ms are logged at `warn`. `0` disables. |
 | `RISKANN_LOG_FORMAT` | `text` | `text` (human-readable) or `json` (one object per line). |
 | `RUST_LOG` | `info` | Log filter (§12.3). |
+| `RISKANN_BUILD_THREADS` | `0` | Threads for bulk graph builds: `0` = one per core, `1` = the original sequential build (§5.3). |
+| `RISKANN_CACHE_MB` | `256` | Page-cache budget per collection for the file backends (§22.1). Ignored by `mmap`. |
+| `RISKANN_CACHE_PAGE_BYTES` | `4096` | Cache page size (power of two, 512 B – 1 MiB; raised to the file's `O_DIRECT` alignment). |
+| `RISKANN_URING_QUEUE_DEPTH` | `8` | io_uring ring size / maximum reads in flight (`io-uring` backend only). |
+| `RISKANN_URING_BATCH_SIZE` | `8` | Largest io_uring submission group (`io-uring` backend only). |
 
 Invalid values (for example `PORT=abc`) stop the server at startup with an error message. `/tmp/db_data` is kept for compatibility with the Phase-II demo; many systems clear `/tmp` on reboot, so use a persistent `DATA_LOC` for real data.
 
@@ -641,8 +650,8 @@ The **target** is the Rust module that emits the event; `server` is the binary's
 | `bulk build: vectors loaded, linking graph` | info | `engine::collection` | `collection, vectors, rejected` |
 | `bulk build: entry points selected` | info | `engine::collection` | `collection, entry_point, entry_points, nodes` |
 | `entry points refreshed` (end of incremental ingestion) | info | `engine::collection` | `collection, entry_points` |
-| `bulk build: linking` (every max(10 %, 50 000) nodes) | info | `engine::collection` | `collection, linked, total, percent, elapsed_secs` |
-| `bulk build: graph linked` | info | `engine::collection` | `collection, nodes, elapsed_secs` |
+| `bulk build: linking` (every max(10 %, 50 000) nodes) | info | `engine::collection` | `collection, linked, total, percent, elapsed_secs` (+ `batch` when parallel) |
+| `bulk build: graph linked` / `bulk build: graph linked (batch-parallel)` | info | `engine::collection` | `collection, nodes, elapsed_secs` (+ `threads`) |
 | `incremental ingestion progress` (every 10 000 records) | info | `engine::collection` | `collection, applied, rejected, current_line` |
 | `ingestion checkpoint persisted` | debug | `engine::collection` | `collection, vectors` |
 | `ingestion finished` | info | `engine::collection` | `collection, mode, success, records_read, inserted, updated, rejected, elapsed_secs, records_per_sec` |
@@ -1088,11 +1097,33 @@ $DATA_LOC/
 - **Write order.** `config.json` is written last when a collection is created; a directory without it is not treated as a collection.
 - **Byte order.** Native, i.e. little-endian on x86-64 and ARM64. Files are not portable to big-endian machines.
 
+### 22.1 Storage backends and the page cache
+
+The backend is chosen at compile time with cargo features on `engine` or `server` (exactly one; `io-uring` + `direct-io` is the combined backend):
+
+| Feature | Backend | Caching |
+|---|---|---|
+| `mmap` (default) | `DiskStore`: memory-mapped files | Kernel page cache |
+| `buffered` | `BufferedDiskStore`: `pread`/`pwrite` | RiskANN page cache + kernel page cache |
+| `direct-io` | `DirectIoDiskStore`: `O_DIRECT` | RiskANN page cache only (bounded memory) |
+| `io-uring` | `IoUringDiskStore`: io_uring | RiskANN page cache + kernel page cache |
+| `io-uring,direct-io` | `IoUringDiskStore` with `O_DIRECT` | RiskANN page cache only; batched reads run concurrently |
+
+Example: `cargo build --release -p server --no-default-features --features io-uring,direct-io`.
+
+The three file backends share one record layer over a write-back page cache (`crates/storage/src/{block,cache,paged}.rs`):
+- **Pages, not records.** A cached page serves every record on it; writing a record into a cached page needs no read-modify-write; adjacent dirty pages are written back as one transfer.
+- **Bounded.** At most `RISKANN_CACHE_MB` of cached pages per collection, CLOCK eviction with cold insertion (a single scan does not flush pages used twice). Page buffers come from ~1 MiB slabs and are reused, so the memory used is about the pages held plus the few being read or written back at that moment (allocated one by one, glibc spent two pages per cached page).
+- **Durability unchanged.** Writes reach the files on `flush` (the engine flushes before every metadata write), on eviction, and when the collection is closed.
+- **Batched reads.** Searches announce each batch of nodes they are about to score; missing pages are read in one submission (concurrently with io_uring).
+- **Concurrency.** Pages are updated under per-shard locks, but no disk I/O happens while a lock is held: misses load pages unlocked, and an evicted dirty page is written back by the evicting thread after it releases the lock (other threads wait for that page). io_uring uses a pool of rings per file (one per core). This is what lets the parallel build (§5.3) keep many reads in flight.
+- **Datasets larger than RAM** need a backend with `direct-io`, so that memory use is set by `RISKANN_CACHE_MB` rather than by the kernel page cache. Measure with `riskann-bench --cache-mb` (§25).
+
 **Legacy format 0** (Phase-II collections: `id_map` in metadata, no `format_version`) is read transparently.
 - Its construction beam stays `2r`.
 - The first write rewrites `metadata.json` in format 1, which older binaries cannot read. Back up the directory before upgrading if you need to roll back.
 
-**Never edit these files while the server runs.** The memory maps assume exclusive ownership.
+**Never edit these files while the server runs.** Every backend assumes exclusive ownership (memory maps, or the page cache's view of the files).
 
 ## 23. Persistence, crash behaviour and concurrency
 
@@ -1208,6 +1239,10 @@ cargo run --release -p engine --bin riskann-bench -- run \
   --n 10000 --dim 64 --metric l2 --distribution clustered --seed 42 \
   --queries 200 --k 10 --ef 16,32,64,128,256 --r 32 --alpha 1.2
 
+# Storage cache smaller than the data, on the direct-I/O backend
+cargo run --release -p engine --bin riskann-bench --no-default-features --features io-uring,direct-io -- run \
+  --n 50000 --dim 128 --cache-mb 8 --work-dir /path/on/the/disk/to/test
+
 # Predefined matrices
 cargo run --release -p engine --bin riskann-bench -- suite --profile quick      # minutes
 cargo run --release -p engine --bin riskann-bench -- suite --profile standard   # longer
@@ -1239,6 +1274,12 @@ cargo run --release -p engine --bin riskann-bench -- gen-jsonl --n 1000 --dim 3 
 | `--out` | `bench_results` | Output directory |
 | `--work-dir` | system temp | Where the temporary collection is built (deleted afterwards) |
 | `--label` | derived, e.g. `n10000_d64_l2_clustered-32_r32_e64_bulk` | File name for results |
+| `--cache-mb` | `RISKANN_CACHE_MB` or 256 | Storage page-cache budget (file backends) |
+| `--uring-queue-depth` | `RISKANN_URING_QUEUE_DEPTH` or 8 | io_uring queue depth and batch size |
+| `--cold-ef` | `max(k, 64)` | `ef_search` of the cold-cache pass after reopening |
+| `--build-threads` | 0 (one per core) | Bulk-build threads; `1` = sequential build (§5.3). Recorded as `build_threads` / `build_algorithm` |
+
+`suite` accepts `--cache-mb`, `--uring-queue-depth`, `--cold-ef` and `--build-threads` too. The backend is the one `riskann-bench` was compiled with (§22.1); put `--work-dir` on the disk you want to measure, not on a `tmpfs`.
 
 ### 25.3 `suite` profiles
 
@@ -1252,13 +1293,16 @@ All suite runs use 200 queries, k = 10, the clustered distribution and seed 42.
 
 ### 25.4 What one run does
 
-1. **Generate** the base vectors and queries (not timed).
-2. **Build** the index (timed; includes the final fsync), then verify the graph invariants and the average out-degree.
+1. **Generate** the queries (not timed) and keep them in memory.
+2. **Build** the index (timed; includes the final fsync), then verify the graph invariants and the average out-degree. Base vectors are generated one at a time as ingestion reads them, so the bench never holds the base set in memory: with a `direct-io` backend and `--cache-mb`, a run can use more data than RAM (put `--work-dir` on a disk with room for `vectors.bin` and `graph.bin`). A generator thread runs up to 1 024 vectors ahead of ingestion, so the build time includes generation only where loading has to wait for it.
 3. **Ground truth.** Run exact search for every query; this is also the exact-baseline latency.
 4. **Sweep.** For each `ef_search`: warm up, then run the measured pass. Record Recall@K, latency percentiles, QPS, and mean visited nodes, expanded nodes and distance computations.
-5. **Storage and reload.** Measure the on-disk size, close the collection, reopen it (timed), and check that 10 probe queries return identical results.
-6. **Memory.** Read peak RSS (`VmHWM`, Linux).
-7. **Write** the JSON and CSV output and print a Markdown table.
+5. **Storage and reload.** Measure the on-disk size, close the collection, reopen it (timed).
+6. **Cold search.** Run every query once at `--cold-ef` right after reopening. With a `direct-io` backend the cache starts empty; `buffered`/`io-uring`/`mmap` still benefit from the kernel page cache. Then check that 10 probe queries return the same results as before the reload.
+7. **Memory.** Read peak RSS (`VmHWM`, Linux).
+8. **Write** the JSON and CSV output and print a Markdown table with an I/O-by-phase summary.
+
+Build, exact baseline, every measured `ef_search` pass, reload and the cold pass are each bracketed by I/O snapshots (step 4: the measured pass only, after warm-up).
 
 ### 25.5 Output files
 
@@ -1275,17 +1319,24 @@ All suite runs use 200 queries, k = 10, the clustered distribution and seed 42.
 | `sweep[]` | Per `ef_search`: `recall_at_k`, `latency_us{…}`, `qps_single_thread`, `qps_concurrent`, `avg_visited_nodes`, `avg_expanded_nodes`, `avg_distance_computations` |
 | `disk_bytes` | Size of the collection directory (data + JSON files) |
 | `reload_ms`, `reload_results_identical` | Reopen time and consistency check |
-| `peak_rss_kb` | Process high-water mark (includes the in-memory dataset) |
+| `peak_rss_kb` | Process high-water mark (includes the queries, the engine's id maps, the storage cache and touched mmap pages; not the base vectors) |
+| `sweep[].io`, `io.{build,exact_baseline,reload}`, `io.cold_search.io` | Per phase: `wall_secs`, `ops`, `cpu_secs`, `cpu_utilization` (1.0 = one core; omitted below 0.5 s), `proc_io` (device read/write bytes and syscalls, totals and per op), `cache` (hit ratio, hits, misses, page reads per op, prefetched pages and mean batch, pages written, write I/Os, evictions, read/write wait seconds, `io_wait_fraction`, and at the end of the phase `resident_pages_at_end`, `resident_bytes_at_end` and `buffer_bytes_at_end`, the page-buffer memory the cache holds) |
+| `io.storage` | `backend`, `kernel_page_cache_bypassed`, the `RISKANN_*` storage variables, and the work directory's filesystem (type, device, mount options) |
+| `io.cache_config` | Effective page size, capacity and shard count (`null` for `mmap`) |
+| `io.cold_search` | `ef_search`, `latency_us{…}`, `io` |
 
 **`bench_results/summary.csv`**: one row per (configuration, `ef_search`), appended across runs. Columns:
 
-`label, n, dim, metric, distribution, r, alpha, l_build, build_mode, k, ef_search, queries, threads, build_secs, recall_at_k, p50_us, p95_us, p99_us, mean_us, qps_single, qps_concurrent, avg_visited, avg_expanded, avg_distance_computations, exact_p50_us, exact_qps, disk_bytes, reload_ms, peak_rss_kb, build_profile, cpu_model`
+`label, backend, fs_type, cache_mib, n, dim, metric, distribution, r, alpha, l_build, build_mode, k, ef_search, queries, threads, build_threads, build_secs, build_cpu_util, build_dev_read_mib, build_dev_write_mib, build_page_reads_per_insert, build_hit_ratio, build_io_wait_frac, recall_at_k, p50_us, p95_us, p99_us, mean_us, qps_single, qps_concurrent, avg_visited, avg_distance_computations, search_dev_read_kib_per_query, search_page_reads_per_query, search_hit_ratio, cold_ef, cold_p50_us, cold_p99_us, cold_dev_read_kib_per_query, cold_page_reads_per_query, cold_hit_ratio, exact_p50_us, exact_qps, exact_dev_read_kib_per_query, disk_bytes, reload_ms, peak_rss_kb, build_profile, cpu_model`
+
+A run refuses to start if an existing `summary.csv` has a different column layout (for example one written by an older version); move it away or choose another `--out`.
 
 ### 25.6 Measurement rules
 
 - **Engine-level latency.** Latency is timed around `Collection::search` / `exact_search`; it excludes HTTP and JSON. HTTP adds overhead not shown here.
 - **QPS definitions.** `qps_single` = queries ÷ total measured latency on one thread. `qps_concurrent` = (threads × queries) ÷ wall time.
-- **Warm cache.** Results reflect a warm page cache after warm-up. Cold-cache behaviour is not measured.
+- **Warm and cold cache.** The `ef_search` sweep reflects a warm cache after warm-up; the cold pass (step 6) is the only cold measurement, and it is only truly cold for `direct-io` backends.
+- **I/O counters.** Device bytes come from `/proc/self/io` (`read_bytes`/`write_bytes`); io_uring operations do not appear in the syscall counts. Cache counters (`hit_ratio`, page reads, waits) come from the storage backend; a read served by an earlier prefetch counts as a hit, so read `pages_read_per_op` alongside the hit ratio.
 - **Comparability.** Numbers from different machines, build profiles, dimensions, distributions or cache states are **not** comparable.
 - **Synthetic data.** It is not a substitute for real embeddings; repeat with real data before drawing conclusions.
 

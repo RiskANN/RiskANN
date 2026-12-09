@@ -12,7 +12,7 @@ pub mod error;
 pub mod ingest;
 
 pub use collection::{
-    Collection, CollectionConfig, CollectionInfo, GraphNode, GraphSnapshot, QueryOptions,
+    Collection, CollectionConfig, CollectionInfo, EngineStore, GraphNode, GraphSnapshot, QueryOptions,
     QueryStats, SearchHit, SearchResponse, SearchTrace, UpsertOutcome, VectorRecord,
 };
 pub use db::{DBInfo, LoadReport};
@@ -22,6 +22,7 @@ pub use ingest::{
     OnError,
 };
 pub use riskann_core::distances::DistanceMetric;
+pub use storage::CacheStats;
 
 /// Limits enforced on every request. Documented in the README.
 pub mod limits {

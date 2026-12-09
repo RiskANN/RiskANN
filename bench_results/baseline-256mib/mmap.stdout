@@ -1,0 +1,133 @@
+
+### n1000_d3_l2_clustered-32_r16_e64_bulk — n=1000 dim=3 metric=L2 data=clustered:32 r=16 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=mmap build_threads=16
+build 0.09s | disk 0.1 MiB | reload 0.5 ms (results identical: true) | exact baseline p50 39.9 us, 23646 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.9990 | 9.4 | 11.4 | 12.5 | 105001 | 93.1 | 93.1 | 0 B |  | n/a |
+| 16 | 0.9995 | 11.7 | 14.2 | 15.5 | 83731 | 109.3 | 109.3 | 0 B |  | n/a |
+| 32 | 1.0000 | 17.5 | 20.2 | 23.3 | 56626 | 145.5 | 145.5 | 0 B |  | n/a |
+| 64 | 1.0000 | 28.0 | 31.1 | 34.1 | 35350 | 207.6 | 207.6 | 0 B |  | n/a |
+| 128 | 1.0000 | 48.0 | 51.4 | 56.3 | 19105 | 310.2 | 310.2 | 0 B |  | n/a |
+| 256 | 1.0000 | 85.7 | 90.7 | 98.3 | 11667 | 484.0 | 484.0 | 0 B |  | n/a |
+
+I/O by phase:
+- build:        0.09s | device read 0 B (0 B/insert), write 444.0 KiB
+- exact:        0.01s | device read 0 B (0 B/query), write 0 B
+- reload:       0.00s | device read 0 B (0 B/vector), write 0 B
+- cold search:  ef=64 p50 28.4 us, p99 39.0 us | 0.01s | device read 0 B (0 B/query), write 0 B
+
+
+### n1000_d64_l2_clustered-32_r32_e64_bulk — n=1000 dim=64 metric=L2 data=clustered:32 r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=mmap build_threads=16
+build 0.09s | disk 0.4 MiB | reload 0.5 ms (results identical: true) | exact baseline p50 65.3 us, 14447 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 1.0000 | 13.0 | 16.3 | 20.8 | 74965 | 106.9 | 106.9 | 0 B |  | n/a |
+| 16 | 1.0000 | 15.5 | 19.2 | 23.1 | 62849 | 118.3 | 118.3 | 0 B |  | n/a |
+| 32 | 1.0000 | 22.6 | 30.7 | 31.9 | 41929 | 168.4 | 168.4 | 0 B |  | n/a |
+| 64 | 1.0000 | 47.0 | 54.2 | 56.8 | 21095 | 322.1 | 322.1 | 0 B |  | n/a |
+| 128 | 1.0000 | 81.5 | 101.0 | 112.0 | 12053 | 498.8 | 498.8 | 0 B |  | n/a |
+| 256 | 1.0000 | 135.5 | 148.3 | 158.3 | 7355 | 706.7 | 706.7 | 0 B |  | n/a |
+
+I/O by phase:
+- build:        0.09s | device read 0 B (0 B/insert), write 796.0 KiB
+- exact:        0.01s | device read 0 B (0 B/query), write 0 B
+- reload:       0.00s | device read 0 B (0 B/vector), write 0 B
+- cold search:  ef=64 p50 47.2 us, p99 56.6 us | 0.01s | device read 0 B (0 B/query), write 0 B
+
+
+### n10000_d64_l2_clustered-32_r32_e64_bulk — n=10000 dim=64 metric=L2 data=clustered:32 r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=mmap build_threads=16
+build 0.84s | disk 3.7 MiB | reload 4.7 ms (results identical: true) | exact baseline p50 631.7 us, 1551 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.9485 | 28.4 | 36.6 | 44.4 | 34198 | 241.2 | 241.2 | 0 B |  | n/a |
+| 16 | 0.9820 | 34.4 | 37.6 | 45.2 | 28767 | 273.1 | 273.1 | 0 B |  | n/a |
+| 32 | 0.9960 | 46.5 | 55.2 | 65.1 | 21049 | 317.1 | 317.1 | 0 B |  | n/a |
+| 64 | 1.0000 | 66.2 | 85.3 | 93.7 | 14475 | 350.5 | 350.5 | 0 B |  | n/a |
+| 128 | 1.0000 | 79.2 | 103.0 | 117.0 | 12114 | 371.0 | 371.0 | 0 B |  | n/a |
+| 256 | 1.0000 | 106.5 | 134.8 | 145.5 | 9078 | 385.7 | 385.7 | 0 B |  | n/a |
+
+I/O by phase:
+- build:        0.84s | CPU 1221% of a core (12.2 cores) | device read 0 B (0 B/insert), write 5.2 MiB
+- exact:        0.13s | device read 0 B (0 B/query), write 0 B
+- reload:       0.00s | device read 0 B (0 B/vector), write 0 B
+- cold search:  ef=64 p50 63.5 us, p99 101.8 us | 0.01s | device read 0 B (0 B/query), write 0 B
+
+
+### n10000_d64_cosine_clustered-32_r32_e64_bulk — n=10000 dim=64 metric=COSINE data=clustered:32 r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=mmap build_threads=16
+build 0.60s | disk 3.7 MiB | reload 4.3 ms (results identical: true) | exact baseline p50 1058.8 us, 939 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.9535 | 41.8 | 56.4 | 60.5 | 23049 | 262.0 | 262.0 | 0 B |  | n/a |
+| 16 | 0.9845 | 49.6 | 67.5 | 77.6 | 19363 | 300.3 | 300.3 | 0 B |  | n/a |
+| 32 | 1.0000 | 65.9 | 102.6 | 114.4 | 13901 | 350.1 | 350.1 | 0 B |  | n/a |
+| 64 | 1.0000 | 85.4 | 136.7 | 162.0 | 10834 | 383.8 | 383.8 | 0 B |  | n/a |
+| 128 | 1.0000 | 104.0 | 163.8 | 179.6 | 8976 | 404.8 | 404.8 | 0 B |  | n/a |
+| 256 | 1.0000 | 145.5 | 228.3 | 278.1 | 6402 | 427.3 | 427.3 | 0 B |  | n/a |
+
+I/O by phase:
+- build:        0.60s | CPU 1062% of a core (10.6 cores) | device read 0 B (0 B/insert), write 5.3 MiB
+- exact:        0.21s | device read 0 B (0 B/query), write 0 B
+- reload:       0.00s | device read 0 B (0 B/vector), write 0 B
+- cold search:  ef=64 p50 83.5 us, p99 179.2 us | 0.02s | device read 0 B (0 B/query), write 0 B
+
+
+### n10000_d128_l2_clustered-32_r32_e64_bulk — n=10000 dim=128 metric=L2 data=clustered:32 r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=mmap build_threads=16
+build 1.22s | disk 6.2 MiB | reload 4.4 ms (results identical: true) | exact baseline p50 919.5 us, 1073 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.9280 | 35.9 | 57.6 | 70.4 | 25195 | 235.5 | 235.5 | 0 B |  | n/a |
+| 16 | 0.9655 | 42.7 | 56.6 | 67.9 | 22543 | 265.4 | 265.4 | 0 B |  | n/a |
+| 32 | 0.9915 | 56.8 | 77.2 | 93.9 | 16745 | 306.2 | 306.2 | 0 B |  | n/a |
+| 64 | 0.9960 | 74.7 | 94.9 | 107.4 | 12955 | 339.0 | 339.0 | 0 B |  | n/a |
+| 128 | 0.9980 | 90.1 | 113.1 | 122.3 | 10781 | 359.4 | 359.4 | 0 B |  | n/a |
+| 256 | 0.9995 | 136.1 | 189.4 | 221.9 | 7081 | 372.5 | 372.5 | 0 B |  | n/a |
+
+I/O by phase:
+- build:        1.22s | CPU 1198% of a core (12.0 cores) | device read 0 B (0 B/insert), write 7.8 MiB
+- exact:        0.19s | device read 0 B (0 B/query), write 0 B
+- reload:       0.00s | device read 0 B (0 B/vector), write 0 B
+- cold search:  ef=64 p50 75.3 us, p99 126.2 us | 0.02s | device read 0 B (0 B/query), write 0 B
+
+
+### n50000_d128_l2_clustered-32_r32_e64_bulk — n=50000 dim=128 metric=L2 data=clustered:32 r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=mmap build_threads=16
+build 5.46s | disk 30.9 MiB | reload 25.3 ms (results identical: true) | exact baseline p50 4719.7 us, 210 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.7240 | 73.7 | 99.8 | 117.0 | 13134 | 347.6 | 347.6 | 0 B |  | n/a |
+| 16 | 0.8175 | 93.4 | 134.0 | 183.4 | 10142 | 427.6 | 427.6 | 0 B |  | n/a |
+| 32 | 0.9245 | 138.3 | 171.8 | 189.5 | 7102 | 594.2 | 594.2 | 0 B |  | n/a |
+| 64 | 0.9640 | 207.0 | 257.8 | 290.0 | 4742 | 799.0 | 799.0 | 0 B |  | n/a |
+| 128 | 0.9865 | 292.7 | 375.3 | 422.0 | 3348 | 1018.8 | 1018.8 | 0 B |  | n/a |
+| 256 | 0.9940 | 401.3 | 479.1 | 497.0 | 2457 | 1221.4 | 1221.4 | 0 B |  | n/a |
+
+I/O by phase:
+- build:        5.46s | CPU 1236% of a core (12.4 cores) | device read 0 B (0 B/insert), write 37.6 MiB
+- exact:        0.95s | CPU 100% of a core (1.0 cores) | device read 0 B (0 B/query), write 0 B
+- reload:       0.03s | device read 0 B (0 B/vector), write 0 B
+- cold search:  ef=64 p50 205.9 us, p99 290.4 us | 0.04s | device read 0 B (0 B/query), write 0 B
+
+
+### n50000_d128_cosine_clustered-32_r32_e64_bulk — n=50000 dim=128 metric=COSINE data=clustered:32 r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=mmap build_threads=16
+build 8.61s | disk 30.9 MiB | reload 25.4 ms (results identical: true) | exact baseline p50 8535.0 us, 117 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.7310 | 113.0 | 146.1 | 158.6 | 8635 | 360.3 | 360.3 | 0 B |  | n/a |
+| 16 | 0.8190 | 147.3 | 203.2 | 228.4 | 6517 | 442.2 | 442.2 | 0 B |  | n/a |
+| 32 | 0.9225 | 214.9 | 261.3 | 282.5 | 4623 | 613.8 | 613.8 | 0 B |  | n/a |
+| 64 | 0.9705 | 339.0 | 394.1 | 423.4 | 2970 | 832.1 | 832.1 | 0 B |  | n/a |
+| 128 | 0.9925 | 463.8 | 516.1 | 554.5 | 2166 | 1068.8 | 1068.8 | 0 B |  | n/a |
+| 256 | 0.9980 | 599.7 | 669.9 | 743.2 | 1662 | 1283.0 | 1283.0 | 0 B |  | n/a |
+
+I/O by phase:
+- build:        8.61s | CPU 1295% of a core (12.9 cores) | device read 0 B (0 B/insert), write 37.5 MiB
+- exact:        1.72s | CPU 100% of a core (1.0 cores) | device read 0 B (0 B/query), write 0 B
+- reload:       0.03s | device read 0 B (0 B/vector), write 0 B
+- cold search:  ef=64 p50 346.7 us, p99 501.7 us | 0.07s | device read 0 B (0 B/query), write 0 B
+

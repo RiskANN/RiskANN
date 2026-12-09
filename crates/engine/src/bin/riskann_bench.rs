@@ -21,12 +21,32 @@
 //!   that many threads sharing one collection.
 //! * Recall@K = |ANN top-K ∩ exact top-K| / min(K, n), averaged over queries.
 //! * `peak_rss_kb` is the process high-water mark (Linux `VmHWM`); it
-//!   includes the in-memory dataset and touched mmap pages.
+//!   includes the query vectors, the engine's id maps, touched mmap pages
+//!   and the storage backend's page cache, but not the base vectors (see
+//!   below).
+//! * I/O (`io` in the result file, see `iostat.rs`): per phase (build,
+//!   exact baseline, each measured `ef_search` pass, reload, cold search)
+//!   device bytes and syscalls from `/proc/self/io`, CPU utilisation, and
+//!   the storage page-cache counters (hit ratio, page reads, prefetch batch
+//!   size, time waiting on I/O). "Cold search" runs every query once right
+//!   after reopening the collection: with a direct-io backend the cache
+//!   starts empty; buffered/mmap still see the kernel page cache.
+//! * Base vectors are generated one at a time while the build reads them;
+//!   only the queries are kept in memory. With a direct-io backend and
+//!   `--cache-mb`, a run can therefore use a dataset larger than RAM (put
+//!   `--work-dir` on a disk with room for it). Ground truth is computed by
+//!   `exact_search`, which scans the stored vectors once per query.
+//!   A generator thread runs ahead of ingestion, so build time includes
+//!   generation only where the build waits for it (it used to include
+//!   copying every vector into an ingestion record instead).
+
+#[path = "riskann_bench/iostat.rs"]
+mod iostat;
 
 use engine::DistanceMetric;
 use engine::collection::{Collection, CollectionConfig, QueryOptions, default_l_build};
 use engine::dataset::{self, DatasetSpec, Distribution};
-use engine::ingest::{IngestOptions, IngestProgress, IngestRecord, records_source};
+use engine::ingest::{IngestOptions, IngestProgress, IngestRecord, SourceItem};
 use engine::limits::DEFAULT_ENTRY_POINTS;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -45,7 +65,9 @@ usage:
                     [--seed 42] [--queries 200] [--k 10] [--ef 16,32,64,128,256] [--r 32] [--alpha 1.2]
                     [--l-build 64] [--entry-points 64] [--build-mode bulk|incremental] [--threads 1] [--warmup 1]
                     [--out bench_results] [--work-dir DIR] [--label NAME]
+                    [--cache-mb MiB] [--uring-queue-depth N] [--cold-ef 64] [--build-threads 0]
   riskann-bench suite [--profile quick|standard|full] [--out bench_results] [--threads 1]
+                      [--cache-mb MiB] [--uring-queue-depth N] [--cold-ef 64] [--build-threads 0]
   riskann-bench gen-jsonl --n N --dim D --out FILE [--seed 42] [--distribution clustered] [--id-prefix v]";
 
 struct Args {
@@ -115,6 +137,14 @@ struct RunConfig {
     warmup: usize,
     out: PathBuf,
     work_dir: PathBuf,
+    /// Storage page-cache budget (sets `RISKANN_CACHE_MB`).
+    cache_mb: Option<usize>,
+    /// io_uring queue depth and batch size (sets `RISKANN_URING_*`).
+    uring_queue_depth: Option<usize>,
+    /// `ef_search` of the cold-cache pass after reopening.
+    cold_ef: usize,
+    /// Bulk-build threads (resolved: 0 on the command line = all cores).
+    build_threads: usize,
 }
 
 const RUN_KEYS: &[&str] = &[
@@ -136,6 +166,10 @@ const RUN_KEYS: &[&str] = &[
     "out",
     "work-dir",
     "label",
+    "cache-mb",
+    "uring-queue-depth",
+    "cold-ef",
+    "build-threads",
 ];
 
 impl RunConfig {
@@ -194,9 +228,26 @@ impl RunConfig {
             warmup: a.get("warmup", 1)?,
             out: PathBuf::from(a.get_str("out", "bench_results")),
             work_dir,
+            cache_mb: a.values.get("cache-mb").map(|v| v.parse()).transpose().map_err(|_| "--cache-mb must be an integer")?,
+            uring_queue_depth: a
+                .values
+                .get("uring-queue-depth")
+                .map(|v| v.parse())
+                .transpose()
+                .map_err(|_| "--uring-queue-depth must be an integer")?,
+            cold_ef: 0,
+            build_threads: engine::collection::resolve_build_threads(a.get("build-threads", 0usize)?),
         };
+        let mut cfg = cfg;
+        cfg.cold_ef = a.get("cold-ef", cfg.k.max(64))?;
         if cfg.n == 0 || cfg.queries == 0 || cfg.k == 0 {
             return Err("--n, --queries and --k must be positive".into());
+        }
+        if cfg.cold_ef < cfg.k {
+            return Err("--cold-ef must be >= --k".into());
+        }
+        if cfg.cache_mb == Some(0) || cfg.uring_queue_depth == Some(0) {
+            return Err("--cache-mb and --uring-queue-depth must be positive".into());
         }
         Ok(cfg)
     }
@@ -284,39 +335,65 @@ fn dir_size(p: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn records(base: &[Vec<f32>], offset: usize) -> Vec<IngestRecord> {
-    base.iter()
-        .enumerate()
-        .map(|(i, v)| IngestRecord {
-            id: format!("v{}", i + offset),
-            vector: v.clone(),
-        })
-        .collect()
+/// Base vectors a generator thread may produce ahead of ingestion.
+const GENERATE_AHEAD: usize = 1024;
+
+/// Ingestion source for base vectors `skip..`. A separate thread generates
+/// them at most [`GENERATE_AHEAD`] vectors ahead of the build, so the bench
+/// never holds the base set in memory and generation (single-threaded,
+/// ~4 s per million 128-d clustered vectors) overlaps loading.
+fn base_source(spec: &DatasetSpec, skip: usize) -> impl Iterator<Item = SourceItem> + use<> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(GENERATE_AHEAD);
+    let spec = *spec;
+    std::thread::spawn(move || {
+        for (i, vector) in dataset::base_vectors(&spec).enumerate().skip(skip) {
+            let item = SourceItem::Record {
+                line: (i - skip) as u64 + 1,
+                record: IngestRecord {
+                    id: format!("v{i}"),
+                    vector,
+                },
+            };
+            if tx.send(item).is_err() {
+                break; // ingestion stopped early and dropped the receiver
+            }
+        }
+    });
+    rx.into_iter()
 }
 
 fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
     if cfg!(debug_assertions) {
         eprintln!("warning: debug build; use `cargo run --release` for meaningful numbers");
     }
-    eprintln!(
-        "[{}] generating {} base + {} query vectors (dim {})",
-        cfg.label, cfg.n, cfg.queries, cfg.dim
-    );
-    let data = dataset::generate(
-        &DatasetSpec {
-            n: cfg.n,
-            dim: cfg.dim,
-            seed: cfg.seed,
-            distribution: cfg.distribution,
-        },
-        cfg.queries,
-    );
+    check_csv_header(&cfg.out)?;
+    // SAFETY: the storage backend reads these when the collection is
+    // created/opened below. No other thread exists at this point (search
+    // threads of earlier runs have been joined), so nothing reads the
+    // environment concurrently.
+    unsafe {
+        if let Some(mb) = cfg.cache_mb {
+            std::env::set_var("RISKANN_CACHE_MB", mb.to_string());
+        }
+        if let Some(qd) = cfg.uring_queue_depth {
+            std::env::set_var("RISKANN_URING_QUEUE_DEPTH", qd.to_string());
+            std::env::set_var("RISKANN_URING_BATCH_SIZE", qd.to_string());
+        }
+    }
+    let spec = DatasetSpec {
+        n: cfg.n,
+        dim: cfg.dim,
+        seed: cfg.seed,
+        distribution: cfg.distribution,
+    };
+    let queries: Vec<Vec<f32>> = dataset::query_vectors(&spec, cfg.queries).collect();
 
     let coll_dir = cfg.work_dir.join(&cfg.label);
     if coll_dir.exists() {
         std::fs::remove_dir_all(&coll_dir)?;
     }
     std::fs::create_dir_all(&cfg.work_dir)?;
+    let storage = iostat::storage_context(&cfg.work_dir);
     let config = CollectionConfig {
         dim: cfg.dim,
         metric: cfg.metric,
@@ -338,22 +415,25 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         }
     );
     let build_start = Instant::now();
+    let build_snap = iostat::Snapshot::take(None);
     let collection = Collection::create(coll_dir.clone(), "bench", config, initial_capacity)?;
     let summary = if cfg.incremental {
-        collection.upsert("v0", &data.base[0])?;
+        let first = dataset::base_vectors(&spec).next().ok_or("--n must be positive")?;
+        collection.upsert("v0", &first)?;
         collection.ingest(
-            records_source(records(&data.base[1..], 1)),
-            &IngestOptions::default(),
+            base_source(&spec, 1),
+            &IngestOptions { build_threads: cfg.build_threads, ..IngestOptions::default() },
             &IngestProgress::default(),
         )
     } else {
         collection.ingest(
-            records_source(records(&data.base, 0)),
-            &IngestOptions::default(),
+            base_source(&spec, 0),
+            &IngestOptions { build_threads: cfg.build_threads, ..IngestOptions::default() },
             &IngestProgress::default(),
         )
     };
     let build_secs = build_start.elapsed().as_secs_f64();
+    let build_io = iostat::delta(&build_snap, &iostat::Snapshot::take(Some(&collection)), cfg.n as u64);
     if let Some(e) = &summary.error {
         return Err(format!("build failed: {e}").into());
     }
@@ -368,17 +448,20 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         "[{}] built in {:.2}s, avg degree {:.1}",
         cfg.label, build_secs, avg_degree
     );
+    eprintln!("[{}] build I/O: {}", cfg.label, build_io.summary("insert"));
 
     // ---- exact baseline / ground truth ----
     let mut truth: Vec<HashSet<u32>> = Vec::with_capacity(cfg.queries);
     let mut exact_us = Vec::with_capacity(cfg.queries);
-    for q in &data.queries {
+    let exact_snap = iostat::Snapshot::take(Some(&collection));
+    for q in &queries {
         let t = Instant::now();
         let r = collection.exact_search(q, cfg.k, false)?;
         exact_us.push(micros(t.elapsed()));
         truth.push(r.hits.iter().map(|h| h.internal_id).collect());
     }
     let exact = summarize(exact_us);
+    let exact_io = iostat::delta(&exact_snap, &iostat::Snapshot::take(Some(&collection)), cfg.queries as u64);
     let denom = cfg.k.min(n_live).max(1) as f64;
 
     // ---- ANN sweep ----
@@ -392,14 +475,15 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         }
         let opts = QueryOptions::new(cfg.k, Some(ef));
         for _ in 0..cfg.warmup {
-            for q in &data.queries {
+            for q in &queries {
                 collection.search(q, &opts)?;
             }
         }
         let mut lat = Vec::with_capacity(cfg.queries);
         let (mut recall_sum, mut visited, mut expanded, mut dists) =
             (0.0f64, 0usize, 0usize, 0usize);
-        for (q, t_set) in data.queries.iter().zip(&truth) {
+        let pass_snap = iostat::Snapshot::take(Some(&collection));
+        for (q, t_set) in queries.iter().zip(&truth) {
             let t = Instant::now();
             let r = collection.search(q, &opts)?;
             lat.push(micros(t.elapsed()));
@@ -413,12 +497,13 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
             expanded += r.stats.expanded_nodes;
             dists += r.stats.distance_computations;
         }
+        let pass_io = iostat::delta(&pass_snap, &iostat::Snapshot::take(Some(&collection)), cfg.queries as u64);
         let nq = cfg.queries as f64;
         let s = summarize(lat);
         let qps_concurrent = if cfg.threads > 1 {
             Some(concurrent_qps(
                 &collection,
-                &data.queries,
+                &queries,
                 opts,
                 cfg.threads,
             )?)
@@ -439,22 +524,22 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
             "avg_visited_nodes": visited as f64 / nq,
             "avg_expanded_nodes": expanded as f64 / nq,
             "avg_distance_computations": dists as f64 / nq,
+            "io": pass_io.to_json(),
         }));
-        rows.push((
+        rows.push(SweepRow {
             ef,
             recall,
-            s,
+            latency: s,
             qps_concurrent,
-            visited as f64 / nq,
-            expanded as f64 / nq,
-            dists as f64 / nq,
-        ));
+            visited: visited as f64 / nq,
+            distance_computations: dists as f64 / nq,
+            io: pass_io,
+        });
     }
 
     // ---- storage, reload, memory ----
     let disk_bytes = dir_size(&coll_dir);
-    let probe: Vec<Vec<u32>> = data
-        .queries
+    let probe: Vec<Vec<u32>> = queries
         .iter()
         .take(10)
         .map(|q| {
@@ -465,10 +550,28 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         .collect::<Result<_, _>>()?;
     drop(collection);
     let reload_start = Instant::now();
+    let reload_snap = iostat::Snapshot::take(None);
     let reopened = Collection::open(coll_dir.clone())?;
     let reload_ms = reload_start.elapsed().as_secs_f64() * 1e3;
+    let reload_io = iostat::delta(&reload_snap, &iostat::Snapshot::take(Some(&reopened)), cfg.n as u64);
+
+    // ---- cold search: first pass after reopening ----
+    let cold_opts = QueryOptions::new(cfg.k, Some(cfg.cold_ef));
+    let cold_snap = iostat::Snapshot::take(Some(&reopened));
+    let mut cold_us = Vec::with_capacity(cfg.queries);
+    for q in &queries {
+        let t = Instant::now();
+        reopened.search(q, &cold_opts)?;
+        cold_us.push(micros(t.elapsed()));
+    }
+    let cold_io = iostat::delta(&cold_snap, &iostat::Snapshot::take(Some(&reopened)), cfg.queries as u64);
+    let cold = summarize(cold_us);
+    eprintln!(
+        "[{}] cold search ef={}: p50={:.1}us p99={:.1}us | {}",
+        cfg.label, cfg.cold_ef, cold.p50, cold.p99, cold_io.summary("query")
+    );
     let mut reload_consistent = true;
-    for (q, want) in data.queries.iter().take(10).zip(&probe) {
+    for (q, want) in queries.iter().take(10).zip(&probe) {
         let got: Vec<u32> = reopened
             .search(q, &QueryOptions::new(cfg.k, Some(cfg.k.max(64))))?
             .hits
@@ -495,6 +598,8 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         "k": cfg.k,
         "warmup_passes": cfg.warmup,
         "threads": cfg.threads,
+        "build_threads": cfg.build_threads,
+        "build_algorithm": if cfg.incremental { "incremental (sequential)" } else if cfg.build_threads > 1 { "batch-parallel" } else { "sequential" },
         "build_secs": build_secs,
         "avg_out_degree": avg_degree,
         "exact_baseline": {"latency_us": {"p50": exact.p50, "p95": exact.p95, "p99": exact.p99, "mean": exact.mean}, "qps_single_thread": exact.qps},
@@ -503,31 +608,40 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         "reload_ms": reload_ms,
         "reload_results_identical": reload_consistent,
         "peak_rss_kb": peak_rss_kb,
-        "notes": "Latency measured around engine search calls (no HTTP). Recall@K = |ANN ∩ exact| / min(K, n).",
+        "io": {
+            "storage": storage,
+            "cache_config": build_io.cache.as_ref().map(iostat::cache_config_json),
+            "build": build_io.to_json(),
+            "exact_baseline": exact_io.to_json(),
+            "reload": reload_io.to_json(),
+            "cold_search": {
+                "ef_search": cfg.cold_ef,
+                "latency_us": {"p50": cold.p50, "p95": cold.p95, "p99": cold.p99, "mean": cold.mean},
+                "io": cold_io.to_json(),
+            },
+        },
+        "notes": "Latency measured around engine search calls (no HTTP). Recall@K = |ANN ∩ exact| / min(K, n). Per-ef I/O covers the measured pass only (after warm-up). See iostat.rs for I/O counter definitions.",
     });
 
     std::fs::create_dir_all(&cfg.out)?;
     let json_path = cfg.out.join(format!("{}.json", cfg.label));
     std::fs::write(&json_path, serde_json::to_string_pretty(&result)?)?;
-    append_csv(
-        cfg,
-        machine,
+    let report = RunReport {
         build_secs,
-        &exact,
-        disk_bytes,
-        reload_ms,
-        peak_rss_kb,
-        &rows,
-    )?;
-    print_table(
-        cfg,
-        build_secs,
-        &exact,
+        exact: &exact,
         disk_bytes,
         reload_ms,
         reload_consistent,
-        &rows,
-    );
+        peak_rss_kb,
+        rows: &rows,
+        build_io: &build_io,
+        exact_io: &exact_io,
+        reload_io: &reload_io,
+        cold: &cold,
+        cold_io: &cold_io,
+    };
+    append_csv(cfg, machine, &report)?;
+    print_table(cfg, &report);
     eprintln!("[{}] wrote {}", cfg.label, json_path.display());
     Ok(vec![result])
 }
@@ -563,92 +677,135 @@ fn concurrent_qps(
     Ok((threads * queries.len()) as f64 / secs.max(1e-9))
 }
 
-type Row = (usize, f64, LatencySummary, Option<f64>, f64, f64, f64);
+struct SweepRow {
+    ef: usize,
+    recall: f64,
+    latency: LatencySummary,
+    qps_concurrent: Option<f64>,
+    visited: f64,
+    distance_computations: f64,
+    io: iostat::PhaseIo,
+}
 
-#[allow(clippy::too_many_arguments)]
-fn append_csv(
-    cfg: &RunConfig,
-    machine: &Value,
+struct RunReport<'a> {
     build_secs: f64,
-    exact: &LatencySummary,
+    exact: &'a LatencySummary,
     disk_bytes: u64,
     reload_ms: f64,
+    reload_consistent: bool,
     peak_rss_kb: Option<u64>,
-    rows: &[Row],
-) -> Result<(), BoxError> {
+    rows: &'a [SweepRow],
+    build_io: &'a iostat::PhaseIo,
+    exact_io: &'a iostat::PhaseIo,
+    reload_io: &'a iostat::PhaseIo,
+    cold: &'a LatencySummary,
+    cold_io: &'a iostat::PhaseIo,
+}
+
+const CSV_HEADER: &str = "label,backend,fs_type,cache_mib,n,dim,metric,distribution,r,alpha,l_build,build_mode,k,\
+ef_search,queries,threads,build_threads,build_secs,build_cpu_util,build_dev_read_mib,build_dev_write_mib,\
+build_page_reads_per_insert,build_hit_ratio,build_io_wait_frac,recall_at_k,p50_us,p95_us,p99_us,mean_us,\
+qps_single,qps_concurrent,avg_visited,avg_distance_computations,search_dev_read_kib_per_query,\
+search_page_reads_per_query,search_hit_ratio,cold_ef,cold_p50_us,cold_p99_us,cold_dev_read_kib_per_query,\
+cold_page_reads_per_query,cold_hit_ratio,exact_p50_us,exact_qps,exact_dev_read_kib_per_query,disk_bytes,\
+reload_ms,peak_rss_kb,build_profile,cpu_model";
+
+/// Refuses to append to a `summary.csv` written in another format. Checked
+/// before any work so a long run cannot fail at the end.
+fn check_csv_header(out: &Path) -> Result<(), BoxError> {
+    let path = out.join("summary.csv");
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
+    match text.lines().next() {
+        None => Ok(()),
+        Some(h) if h == CSV_HEADER => Ok(()),
+        Some(_) => Err(format!(
+            "{} has a different column layout; move or delete it (or use --out DIR)",
+            path.display()
+        )
+        .into()),
+    }
+}
+
+fn opt(v: Option<f64>, precision: usize) -> String {
+    v.map(|x| format!("{x:.precision$}")).unwrap_or_default()
+}
+
+fn append_csv(cfg: &RunConfig, machine: &Value, r: &RunReport) -> Result<(), BoxError> {
     let path = cfg.out.join("summary.csv");
     let new = !path.exists();
     let mut f = OpenOptions::new().create(true).append(true).open(path)?;
     if new {
-        writeln!(
-            f,
-            "label,n,dim,metric,distribution,r,alpha,l_build,build_mode,k,ef_search,queries,threads,\
-             build_secs,recall_at_k,p50_us,p95_us,p99_us,mean_us,qps_single,qps_concurrent,\
-             avg_visited,avg_expanded,avg_distance_computations,exact_p50_us,exact_qps,disk_bytes,\
-             reload_ms,peak_rss_kb,build_profile,cpu_model"
-        )?;
+        writeln!(f, "{CSV_HEADER}")?;
     }
-    let cpu = machine["cpu_model"]
-        .as_str()
-        .unwrap_or("unknown")
-        .replace(',', " ");
+    let cpu = machine["cpu_model"].as_str().unwrap_or("unknown").replace(',', " ");
     let profile = machine["build_profile"].as_str().unwrap_or("unknown");
-    for (ef, recall, s, qc, vis, exp, dc) in rows {
-        writeln!(
-            f,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4},{:.5},{:.2},{:.2},{:.2},{:.2},{:.1},{},{:.1},{:.1},{:.1},{:.2},{:.1},{},{:.2},{},{},{}",
-            cfg.label,
-            cfg.n,
-            cfg.dim,
-            cfg.metric.name(),
-            cfg.distribution,
-            cfg.r,
-            cfg.alpha,
-            cfg.l_build,
-            if cfg.incremental {
-                "incremental"
-            } else {
-                "bulk"
-            },
-            cfg.k,
-            ef,
-            cfg.queries,
-            cfg.threads,
-            build_secs,
-            recall,
-            s.p50,
-            s.p95,
-            s.p99,
-            s.mean,
-            s.qps,
-            qc.map(|q| format!("{q:.1}")).unwrap_or_default(),
-            vis,
-            exp,
-            dc,
-            exact.p50,
-            exact.qps,
-            disk_bytes,
-            reload_ms,
-            peak_rss_kb.map(|k| k.to_string()).unwrap_or_default(),
-            profile,
-            cpu
-        )?;
+    let mib = |b: Option<u64>| opt(b.map(|b| b as f64 / 1048576.0), 2);
+    let kib = |b: Option<f64>| opt(b.map(|b| b / 1024.0), 2);
+    let b = r.build_io;
+    let cache_mib = b.cache.map(|c| (c.capacity_pages * c.page_size) as f64 / 1048576.0);
+    for row in r.rows {
+        let fields: Vec<String> = vec![
+            cfg.label.clone(),
+            engine::collection::STORAGE_BACKEND.into(),
+            iostat::filesystem_type(&cfg.work_dir),
+            opt(cache_mib, 1),
+            cfg.n.to_string(),
+            cfg.dim.to_string(),
+            cfg.metric.name().into(),
+            cfg.distribution.to_string(),
+            cfg.r.to_string(),
+            cfg.alpha.to_string(),
+            cfg.l_build.to_string(),
+            if cfg.incremental { "incremental" } else { "bulk" }.into(),
+            cfg.k.to_string(),
+            row.ef.to_string(),
+            cfg.queries.to_string(),
+            cfg.threads.to_string(),
+            cfg.build_threads.to_string(),
+            format!("{:.4}", r.build_secs),
+            opt(b.cpu_util(), 3),
+            mib(b.io.map(|i| i.read_bytes)),
+            mib(b.io.map(|i| i.write_bytes)),
+            opt(b.page_reads_per_op(), 2),
+            opt(b.hit_ratio(), 4),
+            opt(b.io_wait_fraction(), 3),
+            format!("{:.5}", row.recall),
+            format!("{:.2}", row.latency.p50),
+            format!("{:.2}", row.latency.p95),
+            format!("{:.2}", row.latency.p99),
+            format!("{:.2}", row.latency.mean),
+            format!("{:.1}", row.latency.qps),
+            opt(row.qps_concurrent, 1),
+            format!("{:.1}", row.visited),
+            format!("{:.1}", row.distance_computations),
+            kib(row.io.dev_read_per_op()),
+            opt(row.io.page_reads_per_op(), 2),
+            opt(row.io.hit_ratio(), 4),
+            cfg.cold_ef.to_string(),
+            format!("{:.2}", r.cold.p50),
+            format!("{:.2}", r.cold.p99),
+            kib(r.cold_io.dev_read_per_op()),
+            opt(r.cold_io.page_reads_per_op(), 2),
+            opt(r.cold_io.hit_ratio(), 4),
+            format!("{:.2}", r.exact.p50),
+            format!("{:.1}", r.exact.qps),
+            kib(r.exact_io.dev_read_per_op()),
+            r.disk_bytes.to_string(),
+            format!("{:.2}", r.reload_ms),
+            r.peak_rss_kb.map(|k| k.to_string()).unwrap_or_default(),
+            profile.into(),
+            cpu.clone(),
+        ];
+        debug_assert_eq!(fields.len(), CSV_HEADER.split(',').count());
+        writeln!(f, "{}", fields.join(","))?;
     }
     Ok(())
 }
 
-fn print_table(
-    cfg: &RunConfig,
-    build_secs: f64,
-    exact: &LatencySummary,
-    disk_bytes: u64,
-    reload_ms: f64,
-    reload_consistent: bool,
-    rows: &[Row],
-) {
+fn print_table(cfg: &RunConfig, r: &RunReport) {
     println!();
     println!(
-        "### {} — n={} dim={} metric={} data={} r={} alpha={} l_build={} entry_points={} k={} queries={}",
+        "### {} — n={} dim={} metric={} data={} r={} alpha={} l_build={} entry_points={} k={} queries={} backend={} build_threads={}",
         cfg.label,
         cfg.n,
         cfg.dim,
@@ -659,31 +816,58 @@ fn print_table(
         cfg.l_build,
         cfg.entry_points,
         cfg.k,
-        cfg.queries
+        cfg.queries,
+        engine::collection::STORAGE_BACKEND,
+        cfg.build_threads,
     );
     println!(
-        "build {build_secs:.2}s | disk {:.1} MiB | reload {reload_ms:.1} ms (results identical: {reload_consistent}) | exact baseline p50 {:.1} us, {:.0} QPS",
-        disk_bytes as f64 / (1024.0 * 1024.0),
-        exact.p50,
-        exact.qps
+        "build {:.2}s | disk {:.1} MiB | reload {:.1} ms (results identical: {}) | exact baseline p50 {:.1} us, {:.0} QPS",
+        r.build_secs,
+        r.disk_bytes as f64 / (1024.0 * 1024.0),
+        r.reload_ms,
+        r.reload_consistent,
+        r.exact.p50,
+        r.exact.qps
     );
     println!();
     println!(
-        "| ef_search | Recall@{} | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps |",
+        "| ef_search | Recall@{} | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |",
         cfg.k
     );
-    println!("|---:|---:|---:|---:|---:|---:|---:|---:|");
-    for (ef, recall, s, _, vis, _, dc) in rows {
+    println!("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    for row in r.rows {
         println!(
-            "| {ef} | {recall:.4} | {:.1} | {:.1} | {:.1} | {:.0} | {vis:.1} | {dc:.1} |",
-            s.p50, s.p95, s.p99, s.qps
+            "| {} | {:.4} | {:.1} | {:.1} | {:.1} | {:.0} | {:.1} | {:.1} | {} | {} | {} |",
+            row.ef,
+            row.recall,
+            row.latency.p50,
+            row.latency.p95,
+            row.latency.p99,
+            row.latency.qps,
+            row.visited,
+            row.distance_computations,
+            row.io.dev_read_per_op().map(iostat::bytes).unwrap_or_else(|| "n/a".into()),
+            opt(row.io.page_reads_per_op(), 1),
+            row.io.hit_ratio().map(|h| format!("{:.1}%", h * 100.0)).unwrap_or_else(|| "n/a".into()),
         );
     }
+    println!();
+    println!("I/O by phase:");
+    println!("- build:        {}", r.build_io.summary("insert"));
+    println!("- exact:        {}", r.exact_io.summary("query"));
+    println!("- reload:       {}", r.reload_io.summary("vector"));
+    println!(
+        "- cold search:  ef={} p50 {:.1} us, p99 {:.1} us | {}",
+        cfg.cold_ef,
+        r.cold.p50,
+        r.cold.p99,
+        r.cold_io.summary("query")
+    );
     println!();
 }
 
 fn suite(a: &Args, machine: &Value) -> Result<(), BoxError> {
-    a.check_known(&["profile", "out", "threads", "work-dir"])?;
+    a.check_known(&["profile", "out", "threads", "work-dir", "cache-mb", "uring-queue-depth", "cold-ef", "build-threads"])?;
     let profile = a.get_str("profile", "quick");
     // (n, dim, metric, r)
     let mut plan: Vec<(usize, usize, &str, usize)> = vec![
@@ -713,7 +897,7 @@ fn suite(a: &Args, machine: &Value) -> Result<(), BoxError> {
         values.insert("r".into(), r.to_string());
         values.insert("ef".into(), efs.into());
         values.insert("queries".into(), "200".into());
-        for key in ["out", "threads", "work-dir"] {
+        for key in ["out", "threads", "work-dir", "cache-mb", "uring-queue-depth", "cold-ef", "build-threads"] {
             if let Some(v) = a.values.get(key) {
                 values.insert(key.into(), v.clone());
             }
@@ -735,15 +919,12 @@ fn gen_jsonl(a: &Args) -> Result<(), BoxError> {
     let distribution = Distribution::parse(&a.get_str("distribution", "clustered"))
         .ok_or("invalid --distribution")?;
     let prefix = a.get_str("id-prefix", "v");
-    let data = dataset::generate(
-        &DatasetSpec {
-            n,
-            dim,
-            seed: a.get("seed", 42)?,
-            distribution,
-        },
-        0,
-    );
+    let spec = DatasetSpec {
+        n,
+        dim,
+        seed: a.get("seed", 42)?,
+        distribution,
+    };
     // A typed struct keeps f32 formatting short (serde_json::Value would
     // widen every component to f64 and print e.g. 0.10000000149011612).
     #[derive(Serialize)]
@@ -752,10 +933,10 @@ fn gen_jsonl(a: &Args) -> Result<(), BoxError> {
         vector: &'a [f32],
     }
     let mut w = BufWriter::new(File::create(out)?);
-    for (i, v) in data.base.iter().enumerate() {
+    for (i, v) in dataset::base_vectors(&spec).enumerate() {
         let line = serde_json::to_string(&Line {
             id: format!("{prefix}{i}"),
-            vector: v,
+            vector: &v,
         })?;
         writeln!(w, "{line}")?;
     }

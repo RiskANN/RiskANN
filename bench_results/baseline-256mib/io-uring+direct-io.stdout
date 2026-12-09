@@ -1,0 +1,133 @@
+
+### n1000_d3_l2_clustered-32_r16_e64_bulk — n=1000 dim=3 metric=L2 data=clustered:32 r=16 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=io-uring+direct-io build_threads=16
+build 0.09s | disk 0.1 MiB | reload 5.1 ms (results identical: true) | exact baseline p50 73.2 us, 12569 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.9990 | 13.3 | 16.5 | 25.2 | 71671 | 93.1 | 93.1 | 0 B | 0.0 | 100.0% |
+| 16 | 0.9995 | 16.7 | 39.9 | 46.9 | 49861 | 109.3 | 109.3 | 0 B | 0.0 | 100.0% |
+| 32 | 1.0000 | 24.2 | 27.4 | 29.4 | 41521 | 145.5 | 145.5 | 0 B | 0.0 | 100.0% |
+| 64 | 1.0000 | 37.9 | 42.1 | 45.9 | 26233 | 207.6 | 207.6 | 0 B | 0.0 | 100.0% |
+| 128 | 1.0000 | 63.7 | 69.2 | 73.0 | 15649 | 310.2 | 310.2 | 0 B | 0.0 | 100.0% |
+| 256 | 1.0000 | 112.6 | 119.0 | 132.4 | 8882 | 484.0 | 484.0 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        0.09s | device read 68.0 KiB (70 B/insert), write 536.0 KiB | cache hit 100.0% | 0.0 page reads/insert | I/O wait 2% of wall
+- exact:        0.02s | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 0.0 page reads/query | I/O wait 0% of wall
+- reload:       0.01s | device read 64.0 KiB (66 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 4.0 | I/O wait 61% of wall
+- cold search:  ef=64 p50 38.9 us, p99 51.3 us | 0.01s | device read 12.0 KiB (61 B/query), write 0 B | cache hit 100.0% | 0.0 page reads/query | prefetch batch 3.0 | I/O wait 3% of wall
+
+
+### n1000_d64_l2_clustered-32_r32_e64_bulk — n=1000 dim=64 metric=L2 data=clustered:32 r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=io-uring+direct-io build_threads=16
+build 0.10s | disk 0.4 MiB | reload 5.3 ms (results identical: true) | exact baseline p50 108.0 us, 9047 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 1.0000 | 18.7 | 21.8 | 23.9 | 53026 | 106.9 | 106.9 | 0 B | 0.0 | 100.0% |
+| 16 | 1.0000 | 21.8 | 25.1 | 29.8 | 45185 | 118.3 | 118.3 | 0 B | 0.0 | 100.0% |
+| 32 | 1.0000 | 31.3 | 43.5 | 46.0 | 30338 | 168.4 | 168.4 | 0 B | 0.0 | 100.0% |
+| 64 | 1.0000 | 65.7 | 81.5 | 100.6 | 14824 | 322.1 | 322.1 | 0 B | 0.0 | 100.0% |
+| 128 | 1.0000 | 112.4 | 132.3 | 150.2 | 8755 | 498.8 | 498.8 | 0 B | 0.0 | 100.0% |
+| 256 | 1.0000 | 184.0 | 215.8 | 241.6 | 5356 | 706.7 | 706.7 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        0.10s | device read 132.0 KiB (135 B/insert), write 920.0 KiB | cache hit 100.0% | 0.1 page reads/insert | I/O wait 4% of wall
+- exact:        0.02s | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 0.0 page reads/query | I/O wait 0% of wall
+- reload:       0.01s | device read 128.0 KiB (131 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 59% of wall
+- cold search:  ef=64 p50 66.8 us, p99 165.4 us | 0.02s | device read 252.0 KiB (1.3 KiB/query), write 0 B | cache hit 100.0% | 0.3 page reads/query | prefetch batch 4.5 | I/O wait 10% of wall
+
+
+### n10000_d64_l2_clustered-32_r32_e64_bulk — n=10000 dim=64 metric=L2 data=clustered:32 r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=io-uring+direct-io build_threads=16
+build 1.00s | disk 3.7 MiB | reload 13.2 ms (results identical: true) | exact baseline p50 1095.4 us, 882 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.9485 | 41.2 | 48.8 | 61.1 | 23830 | 241.2 | 241.2 | 0 B | 0.0 | 100.0% |
+| 16 | 0.9820 | 50.2 | 71.1 | 82.1 | 18874 | 273.1 | 273.1 | 0 B | 0.0 | 100.0% |
+| 32 | 0.9960 | 62.8 | 75.1 | 85.0 | 15571 | 317.1 | 317.1 | 0 B | 0.0 | 100.0% |
+| 64 | 1.0000 | 83.4 | 109.2 | 119.5 | 11497 | 350.5 | 350.5 | 0 B | 0.0 | 100.0% |
+| 128 | 1.0000 | 102.7 | 119.2 | 123.1 | 9593 | 371.0 | 371.0 | 0 B | 0.0 | 100.0% |
+| 256 | 1.0000 | 158.4 | 215.3 | 228.8 | 6104 | 385.7 | 385.7 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        1.00s | CPU 1217% of a core (12.2 cores) | device read 1.2 MiB (129 B/insert), write 5.4 MiB | cache hit 100.0% | 0.1 page reads/insert | I/O wait 2% of wall
+- exact:        0.23s | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 0.0 page reads/query | I/O wait 0% of wall
+- reload:       0.01s | device read 1.2 MiB (128 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 7.8 | I/O wait 50% of wall
+- cold search:  ef=64 p50 83.9 us, p99 3903.6 us | 0.04s | device read 2.4 MiB (12.5 KiB/query), write 0 B | cache hit 100.0% | 3.1 page reads/query | prefetch batch 3.4 | I/O wait 52% of wall
+
+
+### n10000_d64_cosine_clustered-32_r32_e64_bulk — n=10000 dim=64 metric=COSINE data=clustered:32 r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=io-uring+direct-io build_threads=16
+build 0.70s | disk 3.7 MiB | reload 14.9 ms (results identical: true) | exact baseline p50 1509.0 us, 636 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.9535 | 56.9 | 65.9 | 75.9 | 17366 | 262.0 | 262.0 | 0 B | 0.0 | 100.0% |
+| 16 | 0.9845 | 67.2 | 86.0 | 97.3 | 14286 | 300.3 | 300.3 | 0 B | 0.0 | 100.0% |
+| 32 | 1.0000 | 84.0 | 105.4 | 120.4 | 11506 | 350.1 | 350.1 | 0 B | 0.0 | 100.0% |
+| 64 | 1.0000 | 120.2 | 140.8 | 148.6 | 8227 | 383.8 | 383.8 | 0 B | 0.0 | 100.0% |
+| 128 | 1.0000 | 128.4 | 161.0 | 175.5 | 7509 | 404.8 | 404.8 | 0 B | 0.0 | 100.0% |
+| 256 | 1.0000 | 176.3 | 219.2 | 245.0 | 5483 | 427.3 | 427.3 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        0.70s | CPU 1089% of a core (10.9 cores) | device read 1.2 MiB (129 B/insert), write 5.4 MiB | cache hit 100.0% | 0.1 page reads/insert | I/O wait 3% of wall
+- exact:        0.31s | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 0.0 page reads/query | I/O wait 0% of wall
+- reload:       0.01s | device read 1.2 MiB (128 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 7.8 | I/O wait 55% of wall
+- cold search:  ef=64 p50 113.7 us, p99 3682.4 us | 0.05s | device read 2.4 MiB (12.5 KiB/query), write 0 B | cache hit 100.0% | 3.1 page reads/query | prefetch batch 3.6 | I/O wait 45% of wall
+
+
+### n10000_d128_l2_clustered-32_r32_e64_bulk — n=10000 dim=128 metric=L2 data=clustered:32 r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=io-uring+direct-io build_threads=16
+build 1.35s | disk 6.2 MiB | reload 15.6 ms (results identical: true) | exact baseline p50 1547.4 us, 629 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.9280 | 53.7 | 62.4 | 75.8 | 18339 | 235.5 | 235.5 | 0 B | 0.0 | 100.0% |
+| 16 | 0.9655 | 77.9 | 101.4 | 115.2 | 12531 | 265.4 | 265.4 | 0 B | 0.0 | 100.0% |
+| 32 | 0.9915 | 81.7 | 110.5 | 118.7 | 11745 | 306.2 | 306.2 | 0 B | 0.0 | 100.0% |
+| 64 | 0.9960 | 99.7 | 131.3 | 147.1 | 9675 | 339.0 | 339.0 | 0 B | 0.0 | 100.0% |
+| 128 | 0.9980 | 133.5 | 173.6 | 191.4 | 7283 | 359.4 | 359.4 | 0 B | 0.0 | 100.0% |
+| 256 | 0.9995 | 179.3 | 243.9 | 275.1 | 5308 | 372.5 | 372.5 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        1.35s | CPU 1208% of a core (12.1 cores) | device read 1.2 MiB (129 B/insert), write 7.8 MiB | cache hit 100.0% | 0.2 page reads/insert | I/O wait 2% of wall
+- exact:        0.32s | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 0.0 page reads/query | I/O wait 0% of wall
+- reload:       0.02s | device read 1.2 MiB (128 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 7.8 | I/O wait 56% of wall
+- cold search:  ef=64 p50 114.8 us, p99 5282.8 us | 0.07s | device read 4.9 MiB (25.0 KiB/query), write 0 B | cache hit 100.0% | 6.2 page reads/query | prefetch batch 3.1 | I/O wait 61% of wall
+
+
+### n50000_d128_l2_clustered-32_r32_e64_bulk — n=50000 dim=128 metric=L2 data=clustered:32 r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=io-uring+direct-io build_threads=16
+build 6.69s | disk 30.9 MiB | reload 259.5 ms (results identical: true) | exact baseline p50 10056.7 us, 99 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.7240 | 114.9 | 150.4 | 187.4 | 8407 | 347.6 | 347.6 | 0 B | 0.0 | 100.0% |
+| 16 | 0.8175 | 139.4 | 183.3 | 213.1 | 6964 | 427.6 | 427.6 | 0 B | 0.0 | 100.0% |
+| 32 | 0.9245 | 214.0 | 267.9 | 317.7 | 4591 | 594.2 | 594.2 | 0 B | 0.0 | 100.0% |
+| 64 | 0.9640 | 288.9 | 347.5 | 383.5 | 3447 | 799.0 | 799.0 | 0 B | 0.0 | 100.0% |
+| 128 | 0.9865 | 415.9 | 509.0 | 568.1 | 2402 | 1018.8 | 1018.8 | 0 B | 0.0 | 100.0% |
+| 256 | 0.9940 | 551.3 | 651.8 | 706.0 | 1823 | 1221.4 | 1221.4 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        6.69s | CPU 1222% of a core (12.2 cores) | device read 6.1 MiB (128 B/insert), write 37.6 MiB | cache hit 100.0% | 0.2 page reads/insert | I/O wait 2% of wall
+- exact:        2.01s | CPU 100% of a core (1.0 cores) | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 0.0 page reads/query | I/O wait 0% of wall
+- reload:       0.26s | device read 6.1 MiB (128 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 88% of wall
+- cold search:  ef=64 p50 325.6 us, p99 14343.1 us | 0.37s | device read 24.4 MiB (125.0 KiB/query), write 0 B | cache hit 100.0% | 31.2 page reads/query | prefetch batch 3.9 | I/O wait 77% of wall
+
+
+### n50000_d128_cosine_clustered-32_r32_e64_bulk — n=50000 dim=128 metric=COSINE data=clustered:32 r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=200 backend=io-uring+direct-io build_threads=16
+build 9.75s | disk 30.9 MiB | reload 82.2 ms (results identical: true) | exact baseline p50 13605.6 us, 73 QPS
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 0.7310 | 140.6 | 184.5 | 205.7 | 6906 | 360.3 | 360.3 | 0 B | 0.0 | 100.0% |
+| 16 | 0.8190 | 189.2 | 231.8 | 249.6 | 5239 | 442.2 | 442.2 | 0 B | 0.0 | 100.0% |
+| 32 | 0.9225 | 272.5 | 329.1 | 343.1 | 3620 | 613.8 | 613.8 | 0 B | 0.0 | 100.0% |
+| 64 | 0.9705 | 374.5 | 426.1 | 466.2 | 2646 | 832.1 | 832.1 | 0 B | 0.0 | 100.0% |
+| 128 | 0.9925 | 558.9 | 687.3 | 738.4 | 1746 | 1068.8 | 1068.8 | 0 B | 0.0 | 100.0% |
+| 256 | 0.9980 | 707.1 | 847.9 | 905.5 | 1374 | 1283.0 | 1283.0 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        9.75s | CPU 1260% of a core (12.6 cores) | device read 6.1 MiB (128 B/insert), write 37.5 MiB | cache hit 100.0% | 0.2 page reads/insert | I/O wait 2% of wall
+- exact:        2.72s | CPU 100% of a core (1.0 cores) | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 0.0 page reads/query | I/O wait 0% of wall
+- reload:       0.08s | device read 6.1 MiB (128 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 66% of wall
+- cold search:  ef=64 p50 378.9 us, p99 15948.3 us | 0.29s | device read 24.4 MiB (125.0 KiB/query), write 0 B | cache hit 100.0% | 31.2 page reads/query | prefetch batch 4.0 | I/O wait 65% of wall
+

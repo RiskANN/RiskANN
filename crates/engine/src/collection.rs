@@ -49,7 +49,7 @@ use crate::limits::{
     MAX_INITIAL_CAPACITY, MAX_K, MAX_L_BUILD, MAX_R, MIN_ALPHA,
 };
 use riskann_core::distances::{DistanceMetric, squared_norm};
-use riskann_core::vamana::{BeamSearchConfig, Candidate, SearchError, beam_search, robust_prune};
+use riskann_core::vamana::{BeamSearchConfig, Candidate, SearchError, beam_search_with_prefetch, robust_prune};
 use serde::{Deserialize, Serialize};
 use std::collections::{BinaryHeap, HashMap};
 use std::fs::File;
@@ -58,7 +58,38 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
-use storage::{DiskStore, MAX_CAPACITY, StorageError};
+use storage::{StorageBackend, MAX_CAPACITY, StorageError};
+
+#[cfg(feature = "mmap")]
+pub type EngineStore = storage::DiskStore;
+#[cfg(all(not(feature = "mmap"), feature = "buffered"))]
+pub type EngineStore = storage::BufferedDiskStore;
+#[cfg(all(not(feature = "mmap"), not(feature = "buffered"), feature = "direct-io", not(feature = "io-uring")))]
+pub type EngineStore = storage::DirectIoDiskStore;
+#[cfg(all(not(feature = "mmap"), not(feature = "buffered"), feature = "io-uring"))]
+pub type EngineStore = storage::IoUringDiskStore;
+
+/// Name of the storage backend this build uses (from cargo features).
+pub const STORAGE_BACKEND: &str = if cfg!(feature = "mmap") {
+    "mmap"
+} else if cfg!(feature = "buffered") {
+    "buffered"
+} else if cfg!(all(feature = "io-uring", feature = "direct-io")) {
+    "io-uring+direct-io"
+} else if cfg!(feature = "io-uring") {
+    "io-uring"
+} else {
+    "direct-io"
+};
+
+#[cfg(any(
+    all(feature = "mmap", any(feature = "buffered", feature = "direct-io", feature = "io-uring")),
+    all(feature = "buffered", any(feature = "direct-io", feature = "io-uring")),
+    all(feature = "direct-io", feature = "io-uring", feature = "mmap")
+))]
+compile_error!("select exactly one storage backend; io-uring + direct-io is the combined backend");
+#[cfg(not(any(feature = "mmap", feature = "buffered", feature = "direct-io", feature = "io-uring")))]
+compile_error!("select a storage backend feature (mmap is the default)");
 
 pub const CONFIG_FILE: &str = "config.json";
 pub const METADATA_FILE: &str = "metadata.json";
@@ -68,6 +99,78 @@ pub const FORMAT_VERSION: u32 = 1;
 /// Bulk-build progress is logged every this many records / linked nodes
 /// (or every 10 % of the nodes when linking, whichever is larger).
 const BULK_PROGRESS_EVERY: u64 = 50_000;
+/// Largest batch of the parallel bulk build, as a fraction of the nodes.
+const MAX_BATCH_FRACTION: f64 = 0.02;
+
+/// Number of build threads for `requested` (0 = one per available core).
+pub fn resolve_build_threads(requested: usize) -> usize {
+    if requested == 0 {
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    } else {
+        requested
+    }
+}
+
+/// Applies `f` to every item on up to `threads` scoped threads (each with
+/// its own state from `init`) and returns the results in item order. Work is
+/// handed out in small chunks; after the first error the remaining items are
+/// skipped and that error is returned.
+fn parallel_map<T, S, R>(
+    items: &[T],
+    threads: usize,
+    init: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, &T) -> Result<R, EngineError> + Sync,
+) -> Result<Vec<R>, EngineError>
+where
+    T: Sync,
+    R: Send,
+{
+    let workers = threads.min(items.len()).max(1);
+    if workers == 1 {
+        let mut state = init();
+        return items.iter().map(|item| f(&mut state, item)).collect();
+    }
+    let chunk = (items.len() / (workers * 8)).max(1);
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let per_worker: Vec<Result<Vec<(usize, R)>, EngineError>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut state = init();
+                    let mut out = Vec::new();
+                    while !failed.load(Ordering::Relaxed) {
+                        let begin = next.fetch_add(chunk, Ordering::Relaxed);
+                        if begin >= items.len() {
+                            break;
+                        }
+                        for (i, item) in items.iter().enumerate().skip(begin).take(chunk) {
+                            match f(&mut state, item) {
+                                Ok(r) => out.push((i, r)),
+                                Err(e) => {
+                                    failed.store(true, Ordering::Relaxed);
+                                    return Err(e);
+                                }
+                            }
+                        }
+                    }
+                    Ok(out)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err(EngineError::Internal("graph build thread panicked".into()))))
+            .collect()
+    });
+    let mut slots: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
+    for result in per_worker {
+        for (i, r) in result? {
+            slots[i] = Some(r);
+        }
+    }
+    Ok(slots.into_iter().map(|r| r.expect("every item was processed")).collect())
+}
 /// Incremental ingestion progress is logged every this many records.
 const INCREMENTAL_PROGRESS_EVERY: u64 = 10_000;
 
@@ -172,7 +275,7 @@ struct MetadataFile {
 }
 
 struct IndexState {
-    store: DiskStore,
+    store: EngineStore,
     /// `external_ids[i]` is the external id of internal id `i`.
     external_ids: Vec<String>,
     id_map: HashMap<String, u32>,
@@ -399,25 +502,92 @@ fn access_err(id: u32, e: StorageError) -> SearchError {
 
 #[inline]
 fn dist_to(
-    store: &DiskStore,
+    store: &EngineStore,
     metric: DistanceMetric,
     id: u32,
     query: &[f32],
 ) -> Result<f32, SearchError> {
-    let v = store.read_vector(id).map_err(|e| access_err(id, e))?;
-    Ok(metric.calculate(v, query))
+    let v = store.read_vector_cow(id).map_err(|e| access_err(id, e))?;
+    Ok(metric.calculate(v.as_ref(), query))
+}
+
+/// Nodes per batched prefetch during full scans.
+const SCAN_PREFETCH: u32 = 256;
+
+/// During a scan over ids `0..n`, prefetches the next chunk when `id`
+/// starts one, so a backend with its own cache reads it in one batch.
+#[inline]
+fn scan_prefetch(store: &EngineStore, id: u32, n: u32, edges: bool) -> Result<(), StorageError> {
+    if id % SCAN_PREFETCH != 0 {
+        return Ok(());
+    }
+    let ids: Vec<u32> = (id..n.min(id.saturating_add(SCAN_PREFETCH))).collect();
+    if edges { store.prefetch_edges(&ids) } else { store.prefetch_vectors(&ids) }
 }
 
 #[inline]
-fn pair_dist(
-    store: &DiskStore,
-    metric: DistanceMetric,
-    a: u32,
-    b: u32,
-) -> Result<f32, SearchError> {
-    let va = store.read_vector(a).map_err(|e| access_err(a, e))?;
-    let vb = store.read_vector(b).map_err(|e| access_err(b, e))?;
-    Ok(metric.calculate(va, vb))
+fn prefetch_err(ids: &[u32], e: StorageError) -> SearchError {
+    access_err(ids.first().copied().unwrap_or(0), e)
+}
+
+/// Vectors loaded during one insertion, so that each is read from storage at
+/// most once per `link_node` call. Cleared (allocation kept) on every call;
+/// memory is bounded by the nodes one insertion touches, not by `n`.
+struct VectorScratch {
+    dim: usize,
+    slots: HashMap<u32, usize>,
+    data: Vec<f32>,
+}
+
+impl VectorScratch {
+    fn new() -> Self {
+        Self { dim: 0, slots: HashMap::new(), data: Vec::new() }
+    }
+
+    fn reset(&mut self, dim: usize) {
+        self.dim = dim;
+        self.slots.clear();
+        self.data.clear();
+    }
+
+    /// Caches `vector` as the current contents of `id`.
+    fn insert(&mut self, id: u32, vector: &[f32]) -> usize {
+        debug_assert_eq!(vector.len(), self.dim);
+        let offset = self.data.len();
+        self.data.extend_from_slice(vector);
+        self.slots.insert(id, offset);
+        offset
+    }
+
+    /// Returns the offset of `id`'s vector, reading it on first use.
+    fn load(&mut self, store: &EngineStore, id: u32) -> Result<usize, StorageError> {
+        if let Some(&offset) = self.slots.get(&id) {
+            return Ok(offset);
+        }
+        let v = store.read_vector_cow(id)?;
+        Ok(self.insert(id, v.as_ref()))
+    }
+
+    fn contains(&self, id: u32) -> bool {
+        self.slots.contains_key(&id)
+    }
+
+    #[inline]
+    fn at(&self, offset: usize) -> &[f32] {
+        &self.data[offset..offset + self.dim]
+    }
+
+    fn pair_dist(
+        &mut self,
+        store: &EngineStore,
+        metric: DistanceMetric,
+        a: u32,
+        b: u32,
+    ) -> Result<f32, SearchError> {
+        let va = self.load(store, a).map_err(|e| access_err(a, e))?;
+        let vb = self.load(store, b).map_err(|e| access_err(b, e))?;
+        Ok(metric.calculate(self.at(va), self.at(vb)))
+    }
 }
 
 /// Decrements the active-ingestion counter on drop (also on panic).
@@ -502,7 +672,7 @@ impl Collection {
         config: &CollectionConfig,
         capacity: u32,
     ) -> Result<IndexState, EngineError> {
-        let store = DiskStore::create_new(dir, config.dim, config.r, capacity)?;
+        let store = <EngineStore as StorageBackend>::create_new(dir, config.dim, config.r, capacity)?;
         let state = IndexState {
             store,
             external_ids: Vec::new(),
@@ -598,7 +768,7 @@ impl Collection {
             }
         }
 
-        let (store, report) = DiskStore::open_existing(&dir, config.dim, config.r, count)?;
+        let (store, report) = <EngineStore as StorageBackend>::open_existing(&dir, config.dim, config.r, count)?;
         if report.repaired {
             tracing::warn!(
                 collection = %name,
@@ -651,6 +821,12 @@ impl Collection {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Page-cache counters of the storage backend, or `None` for the mmap
+    /// backend (which relies on the kernel page cache).
+    pub fn storage_cache_stats(&self) -> Result<Option<storage::CacheStats>, EngineError> {
+        Ok(StorageBackend::cache_stats(&self.read_state()?.store))
     }
 
     pub fn config(&self) -> &CollectionConfig {
@@ -777,7 +953,7 @@ impl Collection {
             .id_map
             .get(external_id)
             .ok_or_else(|| EngineError::VectorNotFound(external_id.to_string()))?;
-        let vector = state.store.read_vector(id)?.to_vec();
+        let vector = state.store.read_vector_cow(id)?.to_vec();
         Ok(VectorRecord {
             id: external_id.to_string(),
             internal_id: id,
@@ -844,7 +1020,7 @@ impl Collection {
                 })?
                 .clone();
             let vector = if include_vectors {
-                Some(state.store.read_vector(c.id)?.to_vec())
+                Some(state.store.read_vector_cow(c.id)?.to_vec())
             } else {
                 None
             };
@@ -891,7 +1067,7 @@ impl Collection {
                 num_nodes: n,
                 collect_expanded: options.trace,
             };
-            let mut out = beam_search(
+            let mut out = beam_search_with_prefetch(
                 &state.entry_points,
                 &config,
                 |id| dist_to(store, metric, id, query),
@@ -900,6 +1076,7 @@ impl Collection {
                         .read_edges_into(id, buf)
                         .map_err(|e| access_err(id, e))
                 },
+                |ids| store.prefetch_vectors(ids).map_err(|e| prefetch_err(ids, e)),
             )?;
             out.results.truncate(options.k);
             if options.trace {
@@ -951,7 +1128,8 @@ impl Collection {
         let metric = self.config.metric;
         let mut heap: BinaryHeap<Candidate> = BinaryHeap::with_capacity(k + 1);
         for id in 0..n {
-            let d = metric.calculate(state.store.read_vector(id)?, query);
+            scan_prefetch(&state.store, id, n, false)?;
+            let d = metric.calculate(state.store.read_vector_cow(id)?.as_ref(), query);
             if !d.is_finite() {
                 return Err(EngineError::Internal(format!(
                     "non-finite distance for node {id}"
@@ -1017,7 +1195,7 @@ impl Collection {
             nodes.push(GraphNode {
                 internal_id: id,
                 id: ext.clone(),
-                vector: state.store.read_vector(id)?.to_vec(),
+                vector: state.store.read_vector_cow(id)?.to_vec(),
             });
             for e in state.store.read_edges(id)? {
                 if e < m {
@@ -1086,7 +1264,7 @@ impl Collection {
     ) -> Result<UpsertOutcome, EngineError> {
         if let Some(&id) = state.id_map.get(external_id) {
             state.store.write_vector(id, vector)?;
-            self.link_node(state, id, vector)?;
+            self.link_node(state, id, vector, &mut VectorScratch::new())?;
             return Ok(UpsertOutcome {
                 internal_id: id,
                 created: false,
@@ -1098,7 +1276,7 @@ impl Collection {
         state.store.write_edges(id, &[])?;
         // Link before publishing the id: the search below runs over ids
         // 0..id only; the new node becomes reachable via reverse edges.
-        self.link_node(state, id, vector)?;
+        self.link_node(state, id, vector, &mut VectorScratch::new())?;
         state.external_ids.push(external_id.to_string());
         state.id_map.insert(external_id.to_string(), id);
         if state.medoid.is_none() {
@@ -1129,64 +1307,102 @@ impl Collection {
         state: &mut IndexState,
         id: u32,
         vector: &[f32],
+        scratch: &mut VectorScratch,
     ) -> Result<(), EngineError> {
         if state.entry_points.is_empty() {
             return Ok(());
         }
-        let metric = self.config.metric;
-        let r = self.config.r;
-        let alpha = self.config.alpha;
-        let num_nodes = state.len() as usize;
-
-        let forward: Vec<u32> = {
-            let store = &state.store;
-            let cfg = BeamSearchConfig {
-                ef: self.config.effective_l_build(),
-                num_nodes,
-                collect_expanded: true,
-            };
-            let out = beam_search(
-                &state.entry_points,
-                &cfg,
-                |n| dist_to(store, metric, n, vector),
-                |n, buf| store.read_edges_into(n, buf).map_err(|e| access_err(n, e)),
-            )?;
-            let mut pool = out.expanded;
-            pool.extend_from_slice(&out.results);
-            robust_prune(id, &pool, r, alpha, |a, b| pair_dist(store, metric, a, b))?
-        };
+        let forward = self.forward_edges(&state.store, &state.entry_points, state.len() as usize, id, vector, scratch)?;
         state.store.write_edges(id, &forward)?;
-
+        state.store.prefetch_edges(&forward)?;
+        let mut missing = Vec::new();
         for &nb in &forward {
-            let updated: Option<Vec<u32>> = {
-                let store = &state.store;
-                let mut edges = store.read_edges(nb)?;
-                if edges.contains(&id) {
-                    None
-                } else {
-                    edges.push(id);
-                    if edges.len() <= r {
-                        Some(edges)
-                    } else {
-                        let base = store.read_vector(nb)?;
-                        let mut pool = Vec::with_capacity(edges.len());
-                        for &e in &edges {
-                            pool.push(Candidate::new(
-                                e,
-                                metric.calculate(base, store.read_vector(e)?),
-                            ));
-                        }
-                        Some(robust_prune(nb, &pool, r, alpha, |a, b| {
-                            pair_dist(store, metric, a, b)
-                        })?)
-                    }
-                }
-            };
-            if let Some(list) = updated {
+            if let Some(list) = self.merge_reverse(&state.store, nb, &[id], scratch, &mut missing)? {
                 state.store.write_edges(nb, &list)?;
             }
         }
         Ok(())
+    }
+
+    /// Steps 1-2 of [`Collection::link_node`]: beam search from the entry
+    /// points with `L = l_build` over ids `0..num_nodes`, then RobustPrune
+    /// over (expanded ∪ final beam). Reads only; resets `scratch`.
+    fn forward_edges(
+        &self,
+        store: &EngineStore,
+        entry_points: &[u32],
+        num_nodes: usize,
+        id: u32,
+        vector: &[f32],
+        scratch: &mut VectorScratch,
+    ) -> Result<Vec<u32>, EngineError> {
+        let metric = self.config.metric;
+        // Every vector this insertion touches is read from storage at most
+        // once: pruning compares each candidate with every selected node, and
+        // re-reading both vectors per pair dominated storage traffic.
+        scratch.reset(self.config.dim);
+        scratch.insert(id, vector);
+        let cfg = BeamSearchConfig {
+            ef: self.config.effective_l_build(),
+            num_nodes,
+            collect_expanded: true,
+        };
+        let out = beam_search_with_prefetch(
+            entry_points,
+            &cfg,
+            |n| {
+                let v = scratch.load(store, n).map_err(|e| access_err(n, e))?;
+                Ok(metric.calculate(scratch.at(v), vector))
+            },
+            |n, buf| store.read_edges_into(n, buf).map_err(|e| access_err(n, e)),
+            |ids| store.prefetch_vectors(ids).map_err(|e| prefetch_err(ids, e)),
+        )?;
+        let mut pool = out.expanded;
+        pool.extend_from_slice(&out.results);
+        Ok(robust_prune(id, &pool, self.config.r, self.config.alpha, |a, b| {
+            scratch.pair_dist(store, metric, a, b)
+        })?)
+    }
+
+    /// Step 4 of [`Collection::link_node`] for one neighbour: adds the
+    /// reverse edges `target -> s` for every `s` in `sources` (in order) that
+    /// `target` does not already have, re-pruning `target` if its degree
+    /// would exceed `r`. Returns the new list, or `None` if nothing changed.
+    /// Reads only `target`'s adjacency list (and vectors).
+    fn merge_reverse(
+        &self,
+        store: &EngineStore,
+        target: u32,
+        sources: &[u32],
+        scratch: &mut VectorScratch,
+        missing: &mut Vec<u32>,
+    ) -> Result<Option<Vec<u32>>, EngineError> {
+        let (metric, r) = (self.config.metric, self.config.r);
+        let mut edges = store.read_edges(target)?;
+        let before = edges.len();
+        for &s in sources {
+            if s != target && !edges.contains(&s) {
+                edges.push(s);
+            }
+        }
+        if edges.len() == before {
+            return Ok(None);
+        }
+        if edges.len() <= r {
+            return Ok(Some(edges));
+        }
+        missing.clear();
+        missing.extend(std::iter::once(target).chain(edges.iter().copied()).filter(|e| !scratch.contains(*e)));
+        store.prefetch_vectors(missing)?;
+        let base = scratch.load(store, target)?;
+        let mut pool = Vec::with_capacity(edges.len());
+        for &e in &edges {
+            let ev = scratch.load(store, e)?;
+            pool.push(Candidate::new(e, metric.calculate(scratch.at(base), scratch.at(ev))));
+        }
+        Ok(Some(robust_prune(target, &pool, r, self.config.alpha, |a, b| {
+            scratch.pair_dist(store, metric, a, b)
+        })?))
     }
 
     /// Entry point for a bulk build: the live vector nearest (by the
@@ -1197,18 +1413,20 @@ impl Collection {
         let dim = self.config.dim;
         let mut sum = vec![0.0f64; dim];
         for id in 0..n {
-            for (s, &x) in sum.iter_mut().zip(state.store.read_vector(id)?) {
+            scan_prefetch(&state.store, id, n, false)?;
+            for (s, &x) in sum.iter_mut().zip(state.store.read_vector_cow(id)?.iter()) {
                 *s += x as f64;
             }
         }
         let centroid: Vec<f32> = sum.iter().map(|s| (s / n.max(1) as f64) as f32).collect();
         let mut best = Candidate::new(0, f32::INFINITY);
         for id in 0..n {
+            scan_prefetch(&state.store, id, n, false)?;
             let c = Candidate::new(
                 id,
                 self.config
                     .metric
-                    .calculate(&centroid, state.store.read_vector(id)?),
+                    .calculate(&centroid, state.store.read_vector_cow(id)?.as_ref()),
             );
             if c < best {
                 best = c;
@@ -1238,9 +1456,10 @@ impl Collection {
         let mut entries = vec![medoid];
         let mut nearest: Vec<f32> = Vec::with_capacity(n as usize);
         {
-            let base = state.store.read_vector(medoid)?;
+            let base = state.store.read_vector_cow(medoid)?;
             for id in 0..n {
-                nearest.push(metric.calculate(base, state.store.read_vector(id)?));
+                scan_prefetch(&state.store, id, n, false)?;
+                nearest.push(metric.calculate(base.as_ref(), state.store.read_vector_cow(id)?.as_ref()));
             }
         }
         while entries.len() < target {
@@ -1255,9 +1474,10 @@ impl Collection {
                 break; // every remaining vector duplicates an entry point
             }
             entries.push(next);
-            let v = state.store.read_vector(next)?;
+            let v = state.store.read_vector_cow(next)?;
             for (id, slot) in nearest.iter_mut().enumerate() {
-                let d = metric.calculate(v, state.store.read_vector(id as u32)?);
+                scan_prefetch(&state.store, id as u32, n, false)?;
+                let d = metric.calculate(v.as_ref(), state.store.read_vector_cow(id as u32)?.as_ref());
                 if d < *slot {
                     *slot = d;
                 }
@@ -1309,7 +1529,8 @@ impl Collection {
         );
         summary.mode = mode;
         if mode == IngestMode::InitialBuild {
-            self.initial_build(&mut state, source, options.on_error, progress, &mut summary);
+            let threads = resolve_build_threads(options.build_threads);
+            self.initial_build(&mut state, source, options.on_error, threads, progress, &mut summary);
         } else {
             drop(state);
             self.incremental_ingest(
@@ -1396,6 +1617,7 @@ impl Collection {
         state: &mut IndexState,
         source: I,
         on_error: OnError,
+        threads: usize,
         progress: &IngestProgress,
         summary: &mut IngestSummary,
     ) where
@@ -1468,7 +1690,7 @@ impl Collection {
             "bulk build: vectors loaded, linking graph"
         );
         let linked = if state.len() > 0 {
-            self.link_all(state, progress)
+            self.link_all(state, progress, threads)
         } else {
             Ok(())
         };
@@ -1480,12 +1702,128 @@ impl Collection {
             tracing::error!(collection = %self.name, error = %e, "persisting bulk build failed");
             summary.fail(client_safe(&e));
         }
+        if let Some(c) = StorageBackend::cache_stats(&state.store) {
+            tracing::info!(
+                collection = %self.name,
+                hit_ratio = c.hit_ratio(),
+                pages_read = c.pages_read,
+                pages_written = c.pages_written,
+                write_ios = c.write_ios,
+                evictions = c.evictions,
+                "bulk build: storage cache"
+            );
+        }
+    }
+
+    /// Batch-parallel linking of `order` (every non-entry id, ascending).
+    ///
+    /// Batches grow 1, 2, 4, … up to [`MAX_BATCH_FRACTION`] of the nodes
+    /// (prefix doubling, as in ParlayANN). Each batch runs three phases, each
+    /// spread over `threads` threads:
+    /// 1. **search**: forward edges of every batch node, by beam search and
+    ///    RobustPrune on the graph as it was before the batch (read-only);
+    /// 2. **forward**: each batch node's list is written (one writer each);
+    /// 3. **reverse**: the new reverse edges are grouped by target; each
+    ///    target merges all of its new in-edges at once and is re-pruned
+    ///    once if it overflows (one thread per target).
+    ///
+    /// No phase depends on thread scheduling, so the graph is identical for
+    /// any thread count. It differs from the sequential build, where every
+    /// insertion sees all earlier ones: nodes of one batch only meet through
+    /// reverse edges.
+    fn link_batched(
+        &self,
+        state: &mut IndexState,
+        order: &[u32],
+        progress: &IngestProgress,
+        threads: usize,
+    ) -> Result<(), EngineError> {
+        let num_nodes = state.len() as usize;
+        let max_batch = ((num_nodes as f64 * MAX_BATCH_FRACTION).ceil() as usize).max(1);
+        let report_every = (num_nodes / 10).max(BULK_PROGRESS_EVERY as usize);
+        let mut next_report = report_every;
+        let started = Instant::now();
+        let store = &state.store;
+        let entry_points = state.entry_points.as_slice();
+        let dim = self.config.dim;
+        let (mut start, mut size) = (0usize, 1usize);
+        while start < order.len() {
+            if self.is_deleted() {
+                return Err(EngineError::Cancelled("collection was deleted during ingestion".into()));
+            }
+            let batch = &order[start..(start + size).min(order.len())];
+
+            // 1. search (reads only)
+            let forward: Vec<Vec<u32>> = parallel_map(batch, threads, VectorScratch::new, |scratch, &id| {
+                let vector = store.read_vector_cow(id)?.into_owned();
+                self.forward_edges(store, entry_points, num_nodes, id, &vector, scratch)
+            })?;
+
+            // 2. forward lists
+            let items: Vec<(u32, &[u32])> = batch.iter().copied().zip(forward.iter().map(Vec::as_slice)).collect();
+            parallel_map(&items, threads, || (), |_, &(id, list)| {
+                // SAFETY: batch ids are distinct, so each list is written by
+                // exactly one call, and nothing reads adjacency lists in this
+                // phase.
+                unsafe { StorageBackend::write_edges_shared(store, id, list) }.map_err(EngineError::from)
+            })?;
+
+            // 3. reverse edges, grouped by target (sources ascending)
+            let mut pairs: Vec<(u32, u32)> = items
+                .iter()
+                .flat_map(|&(src, list)| list.iter().map(move |&target| (target, src)))
+                .collect();
+            pairs.sort_unstable();
+            let mut groups: Vec<(u32, std::ops::Range<usize>)> = Vec::new();
+            for (i, &(target, _)) in pairs.iter().enumerate() {
+                match groups.last_mut() {
+                    Some((t, range)) if *t == target => range.end = i + 1,
+                    _ => groups.push((target, i..i + 1)),
+                }
+            }
+            let pairs = &pairs;
+            parallel_map(
+                &groups,
+                threads,
+                || (VectorScratch::new(), Vec::new(), Vec::new()),
+                |(scratch, missing, sources), (target, range)| {
+                    sources.clear();
+                    sources.extend(pairs[range.clone()].iter().map(|&(_, src)| src));
+                    scratch.reset(dim);
+                    if let Some(list) = self.merge_reverse(store, *target, sources, scratch, missing)? {
+                        // SAFETY: each target is in exactly one group, and this
+                        // call is the only one reading or writing its list
+                        // (merge_reverse reads `target`'s list and vectors only).
+                        unsafe { StorageBackend::write_edges_shared(store, *target, &list) }?;
+                    }
+                    Ok(())
+                },
+            )?;
+
+            start += batch.len();
+            size = (size * 2).min(max_batch);
+            let linked = progress.nodes_linked.fetch_add(batch.len() as u64, Ordering::Relaxed) + batch.len() as u64;
+            if start >= next_report {
+                next_report += report_every;
+                tracing::info!(
+                    collection = %self.name,
+                    linked,
+                    total = num_nodes,
+                    batch = batch.len(),
+                    percent = linked as f64 * 100.0 / num_nodes as f64,
+                    elapsed_secs = started.elapsed().as_secs_f64(),
+                    "bulk build: linking"
+                );
+            }
+        }
+        Ok(())
     }
 
     fn link_all(
         &self,
         state: &mut IndexState,
         progress: &IngestProgress,
+        threads: usize,
     ) -> Result<(), EngineError> {
         let n = state.len();
         let entries = self.select_entry_points(state)?;
@@ -1508,7 +1846,23 @@ impl Collection {
             "bulk build: entry points selected"
         );
         state.entry_points = entries;
+        if threads > 1 && state.store.supports_shared_edge_writes() {
+            let order: Vec<u32> = (0..n).filter(|&id| !is_entry[id as usize]).collect();
+            self.link_batched(state, &order, progress, threads)?;
+            tracing::info!(
+                collection = %self.name,
+                nodes = n,
+                threads,
+                elapsed_secs = started.elapsed().as_secs_f64(),
+                "bulk build: graph linked (batch-parallel)"
+            );
+            return Ok(());
+        }
+        if threads > 1 {
+            tracing::warn!(collection = %self.name, "storage backend cannot write in parallel; linking sequentially");
+        }
         let mut buf = vec![0.0f32; self.config.dim];
+        let mut scratch = VectorScratch::new();
         for id in 0..n {
             if is_entry[id as usize] {
                 continue;
@@ -1518,8 +1872,8 @@ impl Collection {
                     "collection was deleted during ingestion".into(),
                 ));
             }
-            buf.copy_from_slice(state.store.read_vector(id)?);
-            self.link_node(state, id, &buf)?;
+            buf.copy_from_slice(state.store.read_vector_cow(id)?.as_ref());
+            self.link_node(state, id, &buf, &mut scratch)?;
             let linked = progress.nodes_linked.fetch_add(1, Ordering::Relaxed) + 1;
             if linked % report_every == 0 {
                 tracing::info!(
@@ -1707,6 +2061,7 @@ fn sanitize_graph(state: &mut IndexState) -> Result<usize, EngineError> {
     let n = state.len();
     let mut removed = 0usize;
     for id in 0..n {
+        scan_prefetch(&state.store, id, n, true)?;
         let edges = state.store.read_edges(id)?;
         let mut clean: Vec<u32> = Vec::with_capacity(edges.len());
         for &e in &edges {

@@ -36,6 +36,8 @@ async fn run(format: LogFormat) -> Result<(), Box<dyn std::error::Error>> {
         ingest_dir = ?config.ingest_root.as_ref().map(|p| p.display().to_string()),
         max_body_bytes = config.max_body_bytes,
         slow_query_ms = config.slow_query_ms,
+        build_threads = engine::collection::resolve_build_threads(config.build_threads),
+        storage_backend = engine::collection::STORAGE_BACKEND,
         log_format = format.name(),
         "starting RiskANN server"
     );
