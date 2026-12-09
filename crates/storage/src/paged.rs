@@ -8,7 +8,7 @@
 //! All record access goes through one [`CachedFiles`] page cache; the
 //! backend type `F` only decides how pages move to and from disk.
 
-use crate::block::{fill_to_end, BlockFile};
+use crate::block::{fill_to_end, BlockFile, IoOptions};
 use crate::cache::{effective_page_size, CacheConfig, CachedFiles, GRAPH, VEC};
 use crate::common::{
     byte_len, capacity_from_len, strides, validate_capacity, CacheStats, OpenReport, StorageError, EMPTY_EDGE,
@@ -46,10 +46,11 @@ impl<F: BlockFile> fmt::Debug for PagedStore<F> {
 }
 
 impl<F: BlockFile> PagedStore<F> {
-    /// Creates both files with the cache configured from the environment
-    /// ([`CacheConfig::from_env`]). Existing files are never overwritten.
+    /// Creates both files with cache and I/O options from the environment
+    /// ([`CacheConfig::from_env`], [`IoOptions::from_env`]). Existing files
+    /// are never overwritten.
     pub fn create_new(dir: &Path, dim: usize, r: usize, capacity: u32) -> Result<Self, StorageError> {
-        Self::create_with(dir, dim, r, capacity, CacheConfig::from_env()?, F::Options::default())
+        Self::create_with(dir, dim, r, capacity, CacheConfig::from_env()?, F::Options::from_env()?)
     }
 
     /// Creates both files with explicit cache and I/O options.
@@ -83,10 +84,10 @@ impl<F: BlockFile> PagedStore<F> {
         })
     }
 
-    /// Opens existing files with the cache configured from the environment.
+    /// Opens existing files with cache and I/O options from the environment.
     /// Grows the shorter file if a previous resize was interrupted.
     pub fn open_existing(dir: &Path, dim: usize, r: usize, required_slots: u32) -> Result<(Self, OpenReport), StorageError> {
-        Self::open_with(dir, dim, r, required_slots, CacheConfig::from_env()?, F::Options::default())
+        Self::open_with(dir, dim, r, required_slots, CacheConfig::from_env()?, F::Options::from_env()?)
     }
 
     /// Opens existing files with explicit cache and I/O options.
@@ -268,6 +269,25 @@ impl<F: BlockFile> PagedStore<F> {
         Ok(())
     }
 
+    /// Loads the pages holding these vectors into the cache with one batched
+    /// read (concurrent on io_uring). A hint: later reads return the same
+    /// data either way.
+    pub fn prefetch_vectors(&self, node_ids: &[u32]) -> Result<(), StorageError> {
+        self.prefetch_records(VEC, node_ids, self.vec_stride)
+    }
+
+    /// Like [`Self::prefetch_vectors`], for adjacency lists.
+    pub fn prefetch_edges(&self, node_ids: &[u32]) -> Result<(), StorageError> {
+        self.prefetch_records(GRAPH, node_ids, self.graph_stride)
+    }
+
+    fn prefetch_records(&self, file: usize, node_ids: &[u32], stride: usize) -> Result<(), StorageError> {
+        if let Some(&node_id) = node_ids.iter().find(|&&id| id >= self.capacity) {
+            return Err(StorageError::OutOfBounds { node_id, capacity: self.capacity });
+        }
+        self.files.prefetch(file, node_ids.iter().map(|&id| (id as u64 * stride as u64, stride)))
+    }
+
     /// Reads several vectors; pages not in cache are loaded together
     /// (concurrently on io_uring).
     pub fn read_vectors_batch(&self, node_ids: &[u32]) -> Result<Vec<Vec<f32>>, StorageError> {
@@ -279,11 +299,7 @@ impl<F: BlockFile> PagedStore<F> {
     /// Like [`Self::read_vectors_batch`], reusing caller-owned buffers.
     pub fn read_vectors_batch_into(&self, node_ids: &[u32], outputs: &mut [Vec<f32>]) -> Result<(), StorageError> {
         Self::check_batch(node_ids, outputs)?;
-        let ranges = node_ids
-            .iter()
-            .map(|&id| Ok((self.slot_offset(id, self.vec_stride)?, self.vec_stride)))
-            .collect::<Result<Vec<_>, StorageError>>()?;
-        self.files.prefetch(VEC, &ranges)?;
+        self.prefetch_vectors(node_ids)?;
         for (&id, out) in node_ids.iter().zip(outputs) {
             self.read_vector_into(id, out)?;
         }
@@ -299,11 +315,7 @@ impl<F: BlockFile> PagedStore<F> {
 
     pub fn read_edges_batch_into(&self, node_ids: &[u32], outputs: &mut [Vec<u32>]) -> Result<(), StorageError> {
         Self::check_batch(node_ids, outputs)?;
-        let ranges = node_ids
-            .iter()
-            .map(|&id| Ok((self.slot_offset(id, self.graph_stride)?, self.graph_stride)))
-            .collect::<Result<Vec<_>, StorageError>>()?;
-        self.files.prefetch(GRAPH, &ranges)?;
+        self.prefetch_edges(node_ids)?;
         for (&id, out) in node_ids.iter().zip(outputs) {
             out.clear();
             self.read_edges_into(id, out)?;

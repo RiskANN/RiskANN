@@ -27,9 +27,20 @@ pub struct ReadRequest<'a> {
     pub valid: usize,
 }
 
+/// Backend-specific open options (e.g. io_uring queue depth).
+pub trait IoOptions: Clone + Default + Send + Sync + std::fmt::Debug {
+    /// Options used by `create_new`/`open_existing`: the defaults, with any
+    /// environment overrides the backend documents. Invalid values are an
+    /// error.
+    fn from_env() -> Result<Self, StorageError> {
+        Ok(Self::default())
+    }
+}
+
+impl IoOptions for () {}
+
 pub trait BlockFile: Send + Sync + Sized {
-    /// Backend-specific open options (e.g. io_uring queue depth).
-    type Options: Clone + Default + Send + Sync + std::fmt::Debug;
+    type Options: IoOptions;
 
     #[doc(hidden)]
     fn open(path: &Path, create_new: bool, options: &Self::Options) -> Result<Self, StorageError>;

@@ -25,7 +25,9 @@ use crate::common::{CacheStats, StorageError};
 use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
 
 /// Page cache sizing. The cache never holds more than `capacity_bytes` of
 /// page data (rounded up to one page per shard).
@@ -147,6 +149,10 @@ struct Counters {
     pages_read: AtomicU64,
     pages_written: AtomicU64,
     write_ios: AtomicU64,
+    prefetched: AtomicU64,
+    prefetch_batches: AtomicU64,
+    read_wait_ns: AtomicU64,
+    write_wait_ns: AtomicU64,
 }
 
 /// The vector and adjacency files behind one shared page cache.
@@ -160,6 +166,14 @@ pub(crate) struct CachedFiles<F: BlockFile> {
     shard_mask: usize,
     frames_per_shard: usize,
     stats: Counters,
+    /// One bit per page: set while the page is cached. Maintained under the
+    /// page's shard lock but read without it, so prefetch can skip cached
+    /// pages cheaply. A stale bit only costs a redundant read or a miss.
+    resident: [Vec<AtomicU64>; 2],
+}
+
+fn bitmap(len: u64, page: usize) -> Vec<AtomicU64> {
+    (0..len.div_ceil(page as u64).div_ceil(64)).map(|_| AtomicU64::new(0)).collect()
 }
 
 fn lock(shard: &Mutex<Shard>) -> Result<MutexGuard<'_, Shard>, StorageError> {
@@ -195,11 +209,26 @@ impl<F: BlockFile> CachedFiles<F> {
             shard_mask: shards - 1,
             frames_per_shard,
             stats: Counters::default(),
+            resident: [bitmap(lens[0], page), bitmap(lens[1], page)],
         })
     }
 
     pub(crate) fn page_size(&self) -> usize { self.page }
     pub(crate) fn file(&self, id: usize) -> &F { &self.files[id] }
+
+    #[inline]
+    fn mark(&self, key: u64, cached: bool) {
+        let (file, page) = split(key);
+        if let Some(word) = self.resident[file].get((page / 64) as usize) {
+            let bit = 1u64 << (page % 64);
+            if cached { word.fetch_or(bit, Relaxed); } else { word.fetch_and(!bit, Relaxed); }
+        }
+    }
+
+    #[inline]
+    fn maybe_cached(&self, file: usize, page: u64) -> bool {
+        self.resident[file].get((page / 64) as usize).is_some_and(|w| w.load(Relaxed) & (1u64 << (page % 64)) != 0)
+    }
 
     #[inline]
     fn shard(&self, key: u64) -> &Mutex<Shard> {
@@ -243,7 +272,9 @@ impl<F: BlockFile> CachedFiles<F> {
 
     fn load_page(&self, file: usize, page_no: u64) -> Result<AlignedBuffer, StorageError> {
         let mut buf = AlignedBuffer::new(self.page, self.buf_align)?;
+        let t = Instant::now();
         self.files[file].read_at(&mut buf, page_no * self.page as u64, self.page_valid(file, page_no))?;
+        self.stats.read_wait_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
         self.stats.pages_read.fetch_add(1, Relaxed);
         Ok(buf)
     }
@@ -251,7 +282,9 @@ impl<F: BlockFile> CachedFiles<F> {
     fn write_frame(&self, frame: &Frame) -> Result<(), StorageError> {
         let (file, page_no) = split(frame.key);
         let valid = self.page_valid(file, page_no);
+        let t = Instant::now();
         self.files[file].write_at(&frame.buf, page_no * self.page as u64, valid, self.lens[file])?;
+        self.stats.write_wait_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
         self.stats.pages_written.fetch_add(1, Relaxed);
         self.stats.write_ios.fetch_add(1, Relaxed);
         Ok(())
@@ -289,10 +322,12 @@ impl<F: BlockFile> CachedFiles<F> {
             }
             let old = std::mem::replace(&mut shard.frames[v], frame);
             shard.map.remove(&old.key);
+            self.mark(old.key, false);
             self.stats.evictions.fetch_add(1, Relaxed);
             v
         };
         shard.map.insert(key, idx);
+        self.mark(key, true);
         Ok(idx)
     }
 
@@ -356,21 +391,28 @@ impl<F: BlockFile> CachedFiles<F> {
     }
 
     /// Loads every page overlapping `ranges` that is not cached, submitting
-    /// the reads together (concurrently on io_uring).
-    pub(crate) fn prefetch(&self, file: usize, ranges: &[(u64, usize)]) -> Result<(), StorageError> {
-        let mut pages = Vec::new();
-        for &(offset, len) in ranges {
+    /// the reads together (concurrently on io_uring; one after another on
+    /// the synchronous backends, which then gain nothing but lose nothing).
+    /// When everything is cached this allocates nothing.
+    pub(crate) fn prefetch(
+        &self,
+        file: usize,
+        ranges: impl IntoIterator<Item = (u64, usize)>,
+    ) -> Result<(), StorageError> {
+        let mut missing: Vec<u64> = Vec::new();
+        for (offset, len) in ranges {
             self.check_range(file, offset, len)?;
-            pages.extend(self.parts(offset, len).map(|(p, ..)| p));
-        }
-        pages.sort_unstable();
-        pages.dedup();
-        let mut missing = Vec::new();
-        for p in pages {
-            if !lock(self.shard(key(file, p)))?.map.contains_key(&key(file, p)) {
-                missing.push(p);
+            for (p, ..) in self.parts(offset, len) {
+                if missing.last() == Some(&p) {
+                    continue;
+                }
+                if !self.maybe_cached(file, p) {
+                    missing.push(p);
+                }
             }
         }
+        missing.sort_unstable();
+        missing.dedup();
         if missing.is_empty() {
             return Ok(());
         }
@@ -388,10 +430,15 @@ impl<F: BlockFile> CachedFiles<F> {
                     valid: self.page_valid(file, p),
                 })
                 .collect();
+            let t = Instant::now();
             self.files[file].read_batch(&mut requests)?;
+            self.stats.read_wait_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
         }
+        self.stats.prefetch_batches.fetch_add(1, Relaxed);
+        // Not counted as misses: the demand read that follows is a hit, and
+        // the I/O it saved is visible in `prefetched` and `pages_read`.
         self.stats.pages_read.fetch_add(missing.len() as u64, Relaxed);
-        self.stats.misses.fetch_add(missing.len() as u64, Relaxed);
+        self.stats.prefetched.fetch_add(missing.len() as u64, Relaxed);
         for (buf, p) in bufs.into_iter().zip(missing) {
             let key = key(file, p);
             let mut s = lock(self.shard(key))?;
@@ -448,7 +495,9 @@ impl<F: BlockFile> CachedFiles<F> {
                 // Only the last page of a run can hold end-of-file.
                 let last = run[run.len() - 1].1;
                 let valid = (run.len() - 1) * self.page + self.page_valid(file, last);
+                let t = Instant::now();
                 self.files[file].write_at(buf, first * self.page as u64, valid, self.lens[file])?;
+                self.stats.write_wait_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
                 self.stats.pages_written.fetch_add(run.len() as u64, Relaxed);
                 self.stats.write_ios.fetch_add(1, Relaxed);
             }
@@ -485,6 +534,7 @@ impl<F: BlockFile> CachedFiles<F> {
                         self.write_frame(&s.frames[fi])?;
                     }
                     s.map.remove(&k);
+                    self.mark(k, false);
                     s.frames[fi].key = FREE;
                     s.frames[fi].dirty = false;
                     s.frames[fi].referenced = false;
@@ -500,6 +550,8 @@ impl<F: BlockFile> CachedFiles<F> {
     pub(crate) fn set_len(&mut self, file: usize, len: u64) -> Result<(), StorageError> {
         self.files[file].set_len(len)?;
         self.lens[file] = len;
+        let words = len.div_ceil(self.page as u64).div_ceil(64) as usize;
+        self.resident[file].resize_with(words.max(self.resident[file].len()), || AtomicU64::new(0));
         Ok(())
     }
 
@@ -520,6 +572,10 @@ impl<F: BlockFile> CachedFiles<F> {
             pages_read: self.stats.pages_read.load(Relaxed),
             pages_written: self.stats.pages_written.load(Relaxed),
             write_ios: self.stats.write_ios.load(Relaxed),
+            prefetched: self.stats.prefetched.load(Relaxed),
+            prefetch_batches: self.stats.prefetch_batches.load(Relaxed),
+            read_wait_us: self.stats.read_wait_ns.load(Relaxed) / 1_000,
+            write_wait_us: self.stats.write_wait_ns.load(Relaxed) / 1_000,
             page_size: self.page,
             capacity_pages: self.frames_per_shard * self.shards.len(),
             shards: self.shards.len(),
@@ -649,6 +705,21 @@ mod tests {
         let mut out = vec![0u8; 4096];
         c.read(VEC, 0, &mut out).unwrap();
         assert!(out.iter().all(|&b| b == 1));
+    }
+
+    #[test]
+    fn residency_bits_follow_install_and_eviction() {
+        let (_d, mut c) = setup(1);
+        let mut b = [0u8; 1];
+        c.read(VEC, 0, &mut b).unwrap();
+        assert!(c.maybe_cached(VEC, 0));
+        c.read(VEC, 4096, &mut b).unwrap(); // evicts page 0
+        assert!(!c.maybe_cached(VEC, 0) && c.maybe_cached(VEC, 1));
+        c.invalidate_from(VEC, 0).unwrap();
+        assert!(!c.maybe_cached(VEC, 1));
+        c.set_len(VEC, 200 * 4096).unwrap();
+        c.prefetch(VEC, [(150 * 4096, 8)]).unwrap();
+        assert!(c.maybe_cached(VEC, 150));
     }
 
     #[test]

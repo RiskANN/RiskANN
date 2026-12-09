@@ -49,7 +49,7 @@ use crate::limits::{
     MAX_INITIAL_CAPACITY, MAX_K, MAX_L_BUILD, MAX_R, MIN_ALPHA,
 };
 use riskann_core::distances::{DistanceMetric, squared_norm};
-use riskann_core::vamana::{BeamSearchConfig, Candidate, SearchError, beam_search, robust_prune};
+use riskann_core::vamana::{BeamSearchConfig, Candidate, SearchError, beam_search_with_prefetch, robust_prune};
 use serde::{Deserialize, Serialize};
 use std::collections::{BinaryHeap, HashMap};
 use std::fs::File;
@@ -426,6 +426,25 @@ fn dist_to(
     Ok(metric.calculate(v.as_ref(), query))
 }
 
+/// Nodes per batched prefetch during full scans.
+const SCAN_PREFETCH: u32 = 256;
+
+/// During a scan over ids `0..n`, prefetches the next chunk when `id`
+/// starts one, so a backend with its own cache reads it in one batch.
+#[inline]
+fn scan_prefetch(store: &EngineStore, id: u32, n: u32, edges: bool) -> Result<(), StorageError> {
+    if id % SCAN_PREFETCH != 0 {
+        return Ok(());
+    }
+    let ids: Vec<u32> = (id..n.min(id.saturating_add(SCAN_PREFETCH))).collect();
+    if edges { store.prefetch_edges(&ids) } else { store.prefetch_vectors(&ids) }
+}
+
+#[inline]
+fn prefetch_err(ids: &[u32], e: StorageError) -> SearchError {
+    access_err(ids.first().copied().unwrap_or(0), e)
+}
+
 /// Vectors loaded during one insertion, so that each is read from storage at
 /// most once per `link_node` call. Cleared (allocation kept) on every call;
 /// memory is bounded by the nodes one insertion touches, not by `n`.
@@ -462,6 +481,10 @@ impl VectorScratch {
         }
         let v = store.read_vector_cow(id)?;
         Ok(self.insert(id, v.as_ref()))
+    }
+
+    fn contains(&self, id: u32) -> bool {
+        self.slots.contains_key(&id)
     }
 
     #[inline]
@@ -959,7 +982,7 @@ impl Collection {
                 num_nodes: n,
                 collect_expanded: options.trace,
             };
-            let mut out = beam_search(
+            let mut out = beam_search_with_prefetch(
                 &state.entry_points,
                 &config,
                 |id| dist_to(store, metric, id, query),
@@ -968,6 +991,7 @@ impl Collection {
                         .read_edges_into(id, buf)
                         .map_err(|e| access_err(id, e))
                 },
+                |ids| store.prefetch_vectors(ids).map_err(|e| prefetch_err(ids, e)),
             )?;
             out.results.truncate(options.k);
             if options.trace {
@@ -1019,6 +1043,7 @@ impl Collection {
         let metric = self.config.metric;
         let mut heap: BinaryHeap<Candidate> = BinaryHeap::with_capacity(k + 1);
         for id in 0..n {
+            scan_prefetch(&state.store, id, n, false)?;
             let d = metric.calculate(state.store.read_vector_cow(id)?.as_ref(), query);
             if !d.is_finite() {
                 return Err(EngineError::Internal(format!(
@@ -1219,7 +1244,7 @@ impl Collection {
                 num_nodes,
                 collect_expanded: true,
             };
-            let out = beam_search(
+            let out = beam_search_with_prefetch(
                 &state.entry_points,
                 &cfg,
                 |n| {
@@ -1227,13 +1252,16 @@ impl Collection {
                     Ok(metric.calculate(scratch.at(v), vector))
                 },
                 |n, buf| store.read_edges_into(n, buf).map_err(|e| access_err(n, e)),
+                |ids| store.prefetch_vectors(ids).map_err(|e| prefetch_err(ids, e)),
             )?;
             let mut pool = out.expanded;
             pool.extend_from_slice(&out.results);
             robust_prune(id, &pool, r, alpha, |a, b| scratch.pair_dist(store, metric, a, b))?
         };
         state.store.write_edges(id, &forward)?;
+        state.store.prefetch_edges(&forward)?;
 
+        let mut missing: Vec<u32> = Vec::new();
         for &nb in &forward {
             let updated: Option<Vec<u32>> = {
                 let store = &state.store;
@@ -1245,6 +1273,9 @@ impl Collection {
                     if edges.len() <= r {
                         Some(edges)
                     } else {
+                        missing.clear();
+                        missing.extend(std::iter::once(nb).chain(edges.iter().copied()).filter(|e| !scratch.contains(*e)));
+                        store.prefetch_vectors(&missing)?;
                         let base = scratch.load(store, nb)?;
                         let mut pool = Vec::with_capacity(edges.len());
                         for &e in &edges {
@@ -1275,6 +1306,7 @@ impl Collection {
         let dim = self.config.dim;
         let mut sum = vec![0.0f64; dim];
         for id in 0..n {
+            scan_prefetch(&state.store, id, n, false)?;
             for (s, &x) in sum.iter_mut().zip(state.store.read_vector_cow(id)?.iter()) {
                 *s += x as f64;
             }
@@ -1282,6 +1314,7 @@ impl Collection {
         let centroid: Vec<f32> = sum.iter().map(|s| (s / n.max(1) as f64) as f32).collect();
         let mut best = Candidate::new(0, f32::INFINITY);
         for id in 0..n {
+            scan_prefetch(&state.store, id, n, false)?;
             let c = Candidate::new(
                 id,
                 self.config
@@ -1318,6 +1351,7 @@ impl Collection {
         {
             let base = state.store.read_vector_cow(medoid)?;
             for id in 0..n {
+                scan_prefetch(&state.store, id, n, false)?;
                 nearest.push(metric.calculate(base.as_ref(), state.store.read_vector_cow(id)?.as_ref()));
             }
         }
@@ -1335,6 +1369,7 @@ impl Collection {
             entries.push(next);
             let v = state.store.read_vector_cow(next)?;
             for (id, slot) in nearest.iter_mut().enumerate() {
+                scan_prefetch(&state.store, id as u32, n, false)?;
                 let d = metric.calculate(v.as_ref(), state.store.read_vector_cow(id as u32)?.as_ref());
                 if d < *slot {
                     *slot = d;
@@ -1797,6 +1832,7 @@ fn sanitize_graph(state: &mut IndexState) -> Result<usize, EngineError> {
     let n = state.len();
     let mut removed = 0usize;
     for id in 0..n {
+        scan_prefetch(&state.store, id, n, true)?;
         let edges = state.store.read_edges(id)?;
         let mut clean: Vec<u32> = Vec::with_capacity(edges.len());
         for &e in &edges {

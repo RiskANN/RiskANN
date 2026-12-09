@@ -103,9 +103,11 @@ pub(crate) fn capacity_from_len(len: u64, stride: usize, name: &str) -> Result<u
 
 /// Counters of a backend's block cache since it was opened.
 ///
-/// `hits`/`misses` count page lookups (a record spanning two pages counts
-/// twice). `pages_read`/`pages_written` count pages moved to or from the
-/// file; `write_ios` counts write calls after coalescing adjacent pages.
+/// `hits`/`misses` count demand page lookups (a record spanning two pages
+/// counts twice); a lookup served by an earlier prefetch is a hit.
+/// `prefetched` counts pages loaded ahead of use, `pages_read`/
+/// `pages_written` all pages moved to or from the files, and `write_ios`
+/// write calls after coalescing adjacent pages.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CacheStats {
     pub hits: u64,
@@ -114,6 +116,14 @@ pub struct CacheStats {
     pub pages_read: u64,
     pub pages_written: u64,
     pub write_ios: u64,
+    pub prefetched: u64,
+    /// Prefetch calls that issued I/O (`prefetched / prefetch_batches` is
+    /// the mean batch size).
+    pub prefetch_batches: u64,
+    /// Wall time spent waiting for file reads and writes, summed over
+    /// threads, in microseconds.
+    pub read_wait_us: u64,
+    pub write_wait_us: u64,
     pub page_size: usize,
     pub capacity_pages: usize,
     pub shards: usize,

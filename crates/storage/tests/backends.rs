@@ -382,6 +382,36 @@ macro_rules! backend_suite {
             }
 
             #[test]
+            fn prefetched_pages_serve_reads_without_misses() {
+                let dir = TempDir::new();
+                let (dim, n) = (64usize, 200u32); // 16 vectors per 4 KiB page
+                {
+                    let mut s = create(dir.path(), dim, 8, n).unwrap();
+                    for id in 0..n {
+                        s.write_vector(id, &vec![id as f32; dim]).unwrap();
+                        s.write_edges(id, &[(id + 1) % n]).unwrap();
+                    }
+                    s.flush().unwrap();
+                }
+                let (s, _) = open(dir.path(), dim, 8, n).unwrap();
+                let ids: Vec<u32> = (0..n).rev().step_by(3).collect();
+                s.prefetch_vectors(&ids).unwrap();
+                s.prefetch_edges(&ids).unwrap();
+                let after_prefetch = s.cache_stats();
+                for &id in &ids {
+                    assert_eq!(s.read_vector(id).unwrap()[0], id as f32);
+                    assert_eq!(s.read_edges(id).unwrap(), vec![(id + 1) % n]);
+                }
+                let st = s.cache_stats();
+                if st.capacity_pages >= 64 {
+                    assert_eq!(st.misses, 0, "{st:?}");
+                    assert_eq!(st.pages_read, after_prefetch.prefetched);
+                    assert_eq!(st.prefetched, after_prefetch.prefetched);
+                }
+                assert!(s.prefetch_vectors(&[n]).is_err(), "out-of-range prefetch must be rejected");
+            }
+
+            #[test]
             fn concurrent_readers_see_consistent_records() {
                 let dir = TempDir::new();
                 let (dim, n) = (16usize, 3_000u32);

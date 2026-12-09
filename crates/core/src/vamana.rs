@@ -153,6 +153,13 @@ impl VisitedSet {
         }
     }
 
+    /// Whether `id` is visited (ids beyond the set count as visited).
+    #[inline]
+    fn contains(&self, id: u32) -> bool {
+        let i = id as usize;
+        self.bits.get(i / 64).is_none_or(|word| word & (1u64 << (i % 64)) != 0)
+    }
+
     /// Marks `id` visited. Returns `true` if it was not visited before.
     /// Ids beyond the set are reported as already visited (never followed);
     /// callers check bounds first, so this is purely defensive.
@@ -196,12 +203,34 @@ fn finite(id: u32, d: f32) -> Result<f32, SearchError> {
 pub fn beam_search<FD, FN>(
     entries: &[u32],
     config: &BeamSearchConfig,
-    mut distance_to_query: FD,
-    mut neighbors: FN,
+    distance_to_query: FD,
+    neighbors: FN,
 ) -> Result<BeamSearchOutput, SearchError>
 where
     FD: FnMut(u32) -> Result<f32, SearchError>,
     FN: FnMut(u32, &mut Vec<u32>) -> Result<(), SearchError>,
+{
+    beam_search_with_prefetch(entries, config, distance_to_query, neighbors, |_| Ok(()))
+}
+
+/// [`beam_search`] that announces, before computing them, the batch of
+/// nodes whose distances it is about to need: all entry points first, then
+/// the unvisited in-range neighbours of each expanded node.
+///
+/// `prefetch(ids)` is a hint (e.g. to load the vectors with one batched
+/// I/O). It must not change what `distance_to_query` returns, so the
+/// result is identical to [`beam_search`]. `ids` may contain duplicates.
+pub fn beam_search_with_prefetch<FD, FN, FP>(
+    entries: &[u32],
+    config: &BeamSearchConfig,
+    mut distance_to_query: FD,
+    mut neighbors: FN,
+    mut prefetch: FP,
+) -> Result<BeamSearchOutput, SearchError>
+where
+    FD: FnMut(u32) -> Result<f32, SearchError>,
+    FN: FnMut(u32, &mut Vec<u32>) -> Result<(), SearchError>,
+    FP: FnMut(&[u32]) -> Result<(), SearchError>,
 {
     if config.ef == 0 {
         return Err(SearchError::InvalidParams("ef must be at least 1".into()));
@@ -226,7 +255,9 @@ where
     let mut frontier: BinaryHeap<Reverse<Candidate>> = BinaryHeap::new();
     let mut results: BinaryHeap<Candidate> = BinaryHeap::with_capacity(config.ef + 1);
     let mut buf: Vec<u32> = Vec::new();
+    let mut pending: Vec<u32> = Vec::new();
 
+    prefetch(entries)?;
     for &entry in entries {
         if !visited.insert(entry) {
             continue;
@@ -256,6 +287,11 @@ where
 
         buf.clear();
         neighbors(current.id, &mut buf)?;
+        pending.clear();
+        pending.extend(buf.iter().copied().filter(|&n| (n as usize) < config.num_nodes && !visited.contains(n)));
+        if !pending.is_empty() {
+            prefetch(&pending)?;
+        }
         for &n in &buf {
             if (n as usize) >= config.num_nodes {
                 out.stats.skipped_invalid_edges += 1;
@@ -375,6 +411,46 @@ where
 mod tests {
     use super::*;
     use crate::distances::l2_distance;
+
+    #[test]
+    fn prefetch_announces_every_distance_and_changes_nothing() {
+        // 40 points on a line, each linked to its 3 successors and predecessors.
+        let points: Vec<Vec<f32>> = (0..40).map(|i| vec![i as f32, (i % 7) as f32]).collect();
+        let adj: Vec<Vec<u32>> = (0..40i64)
+            .map(|i| (-3..=3).filter(|&d| d != 0).map(|d| i + d).filter(|&j| (0..40).contains(&j)).map(|j| j as u32).collect())
+            .collect();
+        let query = [27.3f32, 2.0];
+        let config = BeamSearchConfig { ef: 8, num_nodes: 40, collect_expanded: true };
+        let plain = beam_search(&[0, 5], &config, |id| Ok(l2_distance(&points[id as usize], &query)), |id, out| {
+            out.extend_from_slice(&adj[id as usize]);
+            Ok(())
+        })
+        .unwrap();
+        let announced = std::cell::RefCell::new(std::collections::HashSet::new());
+        let computed = std::cell::RefCell::new(Vec::new());
+        let hinted = beam_search_with_prefetch(
+            &[0, 5],
+            &config,
+            |id| {
+                computed.borrow_mut().push(id);
+                Ok(l2_distance(&points[id as usize], &query))
+            },
+            |id, out| {
+                out.extend_from_slice(&adj[id as usize]);
+                Ok(())
+            },
+            |ids| {
+                announced.borrow_mut().extend(ids.iter().copied());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(plain.results, hinted.results);
+        assert_eq!(plain.expanded, hinted.expanded);
+        for id in computed.borrow().iter() {
+            assert!(announced.borrow().contains(id), "distance to {id} computed without a prefetch hint");
+        }
+    }
 
     fn search(
         points: &[Vec<f32>],

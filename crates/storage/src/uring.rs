@@ -5,7 +5,7 @@
 //! prefetches) are submitted together, up to the configured queue depth.
 //! With the `direct-io` feature the files are opened with `O_DIRECT`.
 
-use crate::block::{label_of, round_up, transfer_loop, write_aligned_tail, BlockFile, ReadRequest};
+use crate::block::{label_of, round_up, transfer_loop, write_aligned_tail, BlockFile, IoOptions, ReadRequest};
 use crate::cache::CacheConfig;
 use crate::common::{io_err, OpenReport, StorageError};
 use crate::paged::PagedStore;
@@ -38,7 +38,30 @@ impl Default for IoUringConfig {
     }
 }
 
+impl IoOptions for IoUringConfig {
+    /// Defaults, overridden by `RISKANN_URING_QUEUE_DEPTH` and
+    /// `RISKANN_URING_BATCH_SIZE` when set.
+    fn from_env() -> Result<Self, StorageError> {
+        let get = |name: &str, default: usize| -> Result<usize, StorageError> {
+            match std::env::var(name) {
+                Ok(v) => v.trim().parse().map_err(|_| {
+                    StorageError::InvalidArgument(format!("{name}={v:?} is not a positive integer"))
+                }),
+                Err(std::env::VarError::NotPresent) => Ok(default),
+                Err(e) => Err(StorageError::InvalidArgument(format!("{name}: {e}"))),
+            }
+        };
+        Self::new(
+            get(Self::ENV_QUEUE_DEPTH, DEFAULT_QUEUE_DEPTH)?,
+            get(Self::ENV_BATCH_SIZE, DEFAULT_BATCH_SIZE)?,
+        )
+    }
+}
+
 impl IoUringConfig {
+    pub const ENV_QUEUE_DEPTH: &'static str = "RISKANN_URING_QUEUE_DEPTH";
+    pub const ENV_BATCH_SIZE: &'static str = "RISKANN_URING_BATCH_SIZE";
+
     /// Both values must be greater than zero.
     pub fn new(queue_depth: usize, batch_size: usize) -> Result<Self, StorageError> {
         if queue_depth == 0 {
@@ -305,8 +328,9 @@ impl BlockFile for UringFile {
 pub type IoUringDiskStore = PagedStore<UringFile>;
 
 impl PagedStore<UringFile> {
-    /// Creates the files with an explicit io_uring configuration and the
-    /// cache configured from the environment.
+    /// Creates the files with an explicit io_uring configuration (ignoring
+    /// the io_uring environment variables) and the cache configured from
+    /// the environment.
     pub fn create_new_with_config(
         dir: &Path,
         dim: usize,

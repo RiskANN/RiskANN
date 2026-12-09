@@ -40,6 +40,11 @@ pub trait StorageBackend: Send + Sync + Sized {
     /// Counters of the backend's own page cache; `None` when the backend
     /// relies on the kernel page cache (mmap).
     fn cache_stats(&self) -> Option<CacheStats> { None }
+    /// Hint that these vectors are about to be read; backends with their
+    /// own cache load them with one batched I/O. Never changes results.
+    fn prefetch_vectors(&self, _node_ids: &[u32]) -> Result<(), StorageError> { Ok(()) }
+    /// Like [`StorageBackend::prefetch_vectors`], for adjacency lists.
+    fn prefetch_edges(&self, _node_ids: &[u32]) -> Result<(), StorageError> { Ok(()) }
 }
 
 #[cfg(feature = "mmap")]
@@ -101,4 +106,6 @@ impl<F: crate::block::BlockFile> StorageBackend for crate::paged::PagedStore<F> 
     fn capacity(&self) -> u32 { Self::capacity(self) }
     fn disk_usage_bytes(&self) -> u64 { Self::disk_usage_bytes(self) }
     fn cache_stats(&self) -> Option<CacheStats> { Some(self.cache_stats()) }
+    fn prefetch_vectors(&self, node_ids: &[u32]) -> Result<(), StorageError> { Self::prefetch_vectors(self, node_ids) }
+    fn prefetch_edges(&self, node_ids: &[u32]) -> Result<(), StorageError> { Self::prefetch_edges(self, node_ids) }
 }
