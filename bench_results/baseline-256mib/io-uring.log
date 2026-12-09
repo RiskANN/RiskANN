@@ -1,0 +1,77 @@
+[n1000_d3_l2_clustered-32_r16_e64_bulk] building index (bulk)
+[n1000_d3_l2_clustered-32_r16_e64_bulk] built in 0.10s, avg degree 10.6
+[n1000_d3_l2_clustered-32_r16_e64_bulk] build I/O: 0.10s | device read 0 B (0 B/insert), write 460.0 KiB | cache hit 100.0% | 0.0 page reads/insert | I/O wait 0% of wall
+[n1000_d3_l2_clustered-32_r16_e64_bulk] ef=10   recall@10=0.9990 p50=13.2us p99=17.1us
+[n1000_d3_l2_clustered-32_r16_e64_bulk] ef=16   recall@10=0.9995 p50=16.6us p99=25.4us
+[n1000_d3_l2_clustered-32_r16_e64_bulk] ef=32   recall@10=1.0000 p50=24.2us p99=29.5us
+[n1000_d3_l2_clustered-32_r16_e64_bulk] ef=64   recall@10=1.0000 p50=38.3us p99=43.8us
+[n1000_d3_l2_clustered-32_r16_e64_bulk] ef=128  recall@10=1.0000 p50=64.4us p99=72.3us
+[n1000_d3_l2_clustered-32_r16_e64_bulk] ef=256  recall@10=1.0000 p50=113.6us p99=125.6us
+[n1000_d3_l2_clustered-32_r16_e64_bulk] cold search ef=64: p50=38.4us p99=51.9us | 0.01s | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 0.0 page reads/query | prefetch batch 3.0 | I/O wait 0% of wall
+[n1000_d3_l2_clustered-32_r16_e64_bulk] wrote bench_results/baseline-256mib/io-uring/n1000_d3_l2_clustered-32_r16_e64_bulk.json
+[n1000_d64_l2_clustered-32_r32_e64_bulk] building index (bulk)
+[n1000_d64_l2_clustered-32_r32_e64_bulk] built in 0.11s, avg degree 28.6
+[n1000_d64_l2_clustered-32_r32_e64_bulk] build I/O: 0.11s | device read 0 B (0 B/insert), write 860.0 KiB | cache hit 100.0% | 0.1 page reads/insert | I/O wait 0% of wall
+[n1000_d64_l2_clustered-32_r32_e64_bulk] ef=10   recall@10=1.0000 p50=20.5us p99=32.8us
+[n1000_d64_l2_clustered-32_r32_e64_bulk] ef=16   recall@10=1.0000 p50=24.0us p99=30.8us
+[n1000_d64_l2_clustered-32_r32_e64_bulk] ef=32   recall@10=1.0000 p50=31.9us p99=47.3us
+[n1000_d64_l2_clustered-32_r32_e64_bulk] ef=64   recall@10=1.0000 p50=71.7us p99=101.4us
+[n1000_d64_l2_clustered-32_r32_e64_bulk] ef=128  recall@10=1.0000 p50=120.0us p99=163.4us
+[n1000_d64_l2_clustered-32_r32_e64_bulk] ef=256  recall@10=1.0000 p50=196.2us p99=254.2us
+[n1000_d64_l2_clustered-32_r32_e64_bulk] cold search ef=64: p50=72.3us p99=112.9us | 0.02s | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 0.3 page reads/query | prefetch batch 4.5 | I/O wait 0% of wall
+[n1000_d64_l2_clustered-32_r32_e64_bulk] wrote bench_results/baseline-256mib/io-uring/n1000_d64_l2_clustered-32_r32_e64_bulk.json
+[n10000_d64_l2_clustered-32_r32_e64_bulk] building index (bulk)
+[n10000_d64_l2_clustered-32_r32_e64_bulk] built in 0.97s, avg degree 31.6
+[n10000_d64_l2_clustered-32_r32_e64_bulk] build I/O: 0.97s | CPU 1205% of a core (12.0 cores) | device read 0 B (0 B/insert), write 4.1 MiB | cache hit 100.0% | 0.1 page reads/insert | I/O wait 0% of wall
+[n10000_d64_l2_clustered-32_r32_e64_bulk] ef=10   recall@10=0.9485 p50=42.3us p99=72.1us
+[n10000_d64_l2_clustered-32_r32_e64_bulk] ef=16   recall@10=0.9820 p50=54.2us p99=87.8us
+[n10000_d64_l2_clustered-32_r32_e64_bulk] ef=32   recall@10=0.9960 p50=68.1us p99=168.6us
+[n10000_d64_l2_clustered-32_r32_e64_bulk] ef=64   recall@10=1.0000 p50=82.9us p99=187.6us
+[n10000_d64_l2_clustered-32_r32_e64_bulk] ef=128  recall@10=1.0000 p50=104.9us p99=147.8us
+[n10000_d64_l2_clustered-32_r32_e64_bulk] ef=256  recall@10=1.0000 p50=146.2us p99=200.0us
+[n10000_d64_l2_clustered-32_r32_e64_bulk] cold search ef=64: p50=81.5us p99=271.4us | 0.02s | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 3.1 page reads/query | prefetch batch 3.4 | I/O wait 4% of wall
+[n10000_d64_l2_clustered-32_r32_e64_bulk] wrote bench_results/baseline-256mib/io-uring/n10000_d64_l2_clustered-32_r32_e64_bulk.json
+[n10000_d64_cosine_clustered-32_r32_e64_bulk] building index (bulk)
+[n10000_d64_cosine_clustered-32_r32_e64_bulk] built in 0.69s, avg degree 27.0
+[n10000_d64_cosine_clustered-32_r32_e64_bulk] build I/O: 0.69s | CPU 1058% of a core (10.6 cores) | device read 0 B (0 B/insert), write 4.2 MiB | cache hit 100.0% | 0.1 page reads/insert | I/O wait 0% of wall
+[n10000_d64_cosine_clustered-32_r32_e64_bulk] ef=10   recall@10=0.9535 p50=61.4us p99=102.2us
+[n10000_d64_cosine_clustered-32_r32_e64_bulk] ef=16   recall@10=0.9845 p50=69.2us p99=104.5us
+[n10000_d64_cosine_clustered-32_r32_e64_bulk] ef=32   recall@10=1.0000 p50=84.6us p99=127.2us
+[n10000_d64_cosine_clustered-32_r32_e64_bulk] ef=64   recall@10=1.0000 p50=123.7us p99=177.1us
+[n10000_d64_cosine_clustered-32_r32_e64_bulk] ef=128  recall@10=1.0000 p50=129.3us p99=173.8us
+[n10000_d64_cosine_clustered-32_r32_e64_bulk] ef=256  recall@10=1.0000 p50=191.5us p99=260.5us
+[n10000_d64_cosine_clustered-32_r32_e64_bulk] cold search ef=64: p50=102.9us p99=307.7us | 0.02s | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 3.1 page reads/query | prefetch batch 3.6 | I/O wait 3% of wall
+[n10000_d64_cosine_clustered-32_r32_e64_bulk] wrote bench_results/baseline-256mib/io-uring/n10000_d64_cosine_clustered-32_r32_e64_bulk.json
+[n10000_d128_l2_clustered-32_r32_e64_bulk] building index (bulk)
+[n10000_d128_l2_clustered-32_r32_e64_bulk] built in 1.32s, avg degree 32.0
+[n10000_d128_l2_clustered-32_r32_e64_bulk] build I/O: 1.32s | CPU 1207% of a core (12.1 cores) | device read 0 B (0 B/insert), write 6.6 MiB | cache hit 100.0% | 0.2 page reads/insert | I/O wait 0% of wall
+[n10000_d128_l2_clustered-32_r32_e64_bulk] ef=10   recall@10=0.9280 p50=58.4us p99=87.1us
+[n10000_d128_l2_clustered-32_r32_e64_bulk] ef=16   recall@10=0.9655 p50=63.5us p99=91.1us
+[n10000_d128_l2_clustered-32_r32_e64_bulk] ef=32   recall@10=0.9915 p50=80.5us p99=113.4us
+[n10000_d128_l2_clustered-32_r32_e64_bulk] ef=64   recall@10=0.9960 p50=114.1us p99=158.7us
+[n10000_d128_l2_clustered-32_r32_e64_bulk] ef=128  recall@10=0.9980 p50=128.9us p99=177.8us
+[n10000_d128_l2_clustered-32_r32_e64_bulk] ef=256  recall@10=0.9995 p50=172.3us p99=230.4us
+[n10000_d128_l2_clustered-32_r32_e64_bulk] cold search ef=64: p50=120.0us p99=863.1us | 0.03s | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 6.2 page reads/query | prefetch batch 3.1 | I/O wait 5% of wall
+[n10000_d128_l2_clustered-32_r32_e64_bulk] wrote bench_results/baseline-256mib/io-uring/n10000_d128_l2_clustered-32_r32_e64_bulk.json
+[n50000_d128_l2_clustered-32_r32_e64_bulk] building index (bulk)
+[n50000_d128_l2_clustered-32_r32_e64_bulk] built in 6.58s, avg degree 32.0
+[n50000_d128_l2_clustered-32_r32_e64_bulk] build I/O: 6.58s | CPU 1192% of a core (11.9 cores) | device read 0 B (0 B/insert), write 31.4 MiB | cache hit 100.0% | 0.2 page reads/insert | I/O wait 0% of wall
+[n50000_d128_l2_clustered-32_r32_e64_bulk] ef=10   recall@10=0.7240 p50=108.7us p99=149.3us
+[n50000_d128_l2_clustered-32_r32_e64_bulk] ef=16   recall@10=0.8175 p50=153.2us p99=194.0us
+[n50000_d128_l2_clustered-32_r32_e64_bulk] ef=32   recall@10=0.9245 p50=218.6us p99=293.8us
+[n50000_d128_l2_clustered-32_r32_e64_bulk] ef=64   recall@10=0.9640 p50=306.2us p99=381.3us
+[n50000_d128_l2_clustered-32_r32_e64_bulk] ef=128  recall@10=0.9865 p50=416.4us p99=571.9us
+[n50000_d128_l2_clustered-32_r32_e64_bulk] ef=256  recall@10=0.9940 p50=550.4us p99=743.4us
+[n50000_d128_l2_clustered-32_r32_e64_bulk] cold search ef=64: p50=313.7us p99=2624.2us | 0.08s | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 31.2 page reads/query | prefetch batch 3.9 | I/O wait 9% of wall
+[n50000_d128_l2_clustered-32_r32_e64_bulk] wrote bench_results/baseline-256mib/io-uring/n50000_d128_l2_clustered-32_r32_e64_bulk.json
+[n50000_d128_cosine_clustered-32_r32_e64_bulk] building index (bulk)
+[n50000_d128_cosine_clustered-32_r32_e64_bulk] built in 9.83s, avg degree 30.4
+[n50000_d128_cosine_clustered-32_r32_e64_bulk] build I/O: 9.83s | CPU 1240% of a core (12.4 cores) | device read 0 B (0 B/insert), write 31.3 MiB | cache hit 100.0% | 0.2 page reads/insert | I/O wait 0% of wall
+[n50000_d128_cosine_clustered-32_r32_e64_bulk] ef=10   recall@10=0.7310 p50=142.4us p99=204.0us
+[n50000_d128_cosine_clustered-32_r32_e64_bulk] ef=16   recall@10=0.8190 p50=187.6us p99=255.5us
+[n50000_d128_cosine_clustered-32_r32_e64_bulk] ef=32   recall@10=0.9225 p50=272.9us p99=385.1us
+[n50000_d128_cosine_clustered-32_r32_e64_bulk] ef=64   recall@10=0.9705 p50=379.0us p99=539.2us
+[n50000_d128_cosine_clustered-32_r32_e64_bulk] ef=128  recall@10=0.9925 p50=520.0us p99=734.0us
+[n50000_d128_cosine_clustered-32_r32_e64_bulk] ef=256  recall@10=0.9980 p50=677.5us p99=855.4us
+[n50000_d128_cosine_clustered-32_r32_e64_bulk] cold search ef=64: p50=396.3us p99=2564.4us | 0.10s | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 31.2 page reads/query | prefetch batch 4.0 | I/O wait 7% of wall
+[n50000_d128_cosine_clustered-32_r32_e64_bulk] wrote bench_results/baseline-256mib/io-uring/n50000_d128_cosine_clustered-32_r32_e64_bulk.json

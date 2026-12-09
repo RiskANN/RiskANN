@@ -27,7 +27,8 @@ reverted on its own.
 | 4b. No I/O under cache locks; per-page stale check; io_uring ring pool | `b4d4056` | 16-thread direct-io build 65.5 s → 12.9 s |
 | 4c. Batch-parallel bulk build | `94f06e7` | 50k × 128: 100 s → 5.3 s at equal recall |
 | 5. Bench streams synthetic base vectors into the build | `fb98f22` | 300k × 128: peak RSS 743 → 436 MiB; output byte-identical |
-| 6. Cache page buffers from a recycling slab pool | (this commit) | 300k × 128, 256 MiB cache: peak RSS 435 → 263 MiB; 50k, 8 MiB cache: 97 → 39 MiB; output byte-identical |
+| 6. Cache page buffers from a recycling slab pool | `42f031f` | 300k × 128, 256 MiB cache: peak RSS 435 → 263 MiB; 50k, 8 MiB cache: 97 → 39 MiB; output byte-identical |
+| 7. Baseline: `standard` suite on all five backends, 256 MiB cache | (this commit) | See "Baseline" below; results in `bench_results/baseline-256mib/` |
 
 The original problem and its measurement: with `O_DIRECT`, every 128–256 byte
 record access was a 4 KiB transfer, every write a 4 KiB read-modify-write, and
@@ -131,7 +132,35 @@ cargo run --release -p engine --bin riskann-bench --no-default-features \
   cache hit ratio together; a hit ratio alone hides prefetched reads.
 - `bench_results/summary.csv` from before `4741d06` has an older column layout;
   the bench refuses to append to it. Move it or use another `--out`.
-- The intended next measurement is the `standard` suite profile.
+
+### Baseline (in-memory, all backends)
+
+`standard` suite, `--cache-mb 256 --build-threads 0`, at `42f031f`, release,
+btrfs on NVMe, 16 cores, 2026-12-09; **one run per backend** (±15 % noise).
+Every dataset fits in the cache, so this measures per-access overhead, not
+disk behaviour. Full tables: `bench_results/baseline-256mib/` (per-backend
+`summary.csv` and JSON); `python3 bench_results/baseline-256mib/summarize.py
+bench_results/baseline-256mib [ef]` prints them.
+
+50k × 128 L2, `ef_search` 64:
+
+| backend | build s | Recall@10 | p50 µs | p99 µs | QPS (1 thread) | cold p50 µs | exact QPS | peak RSS MiB |
+|---|---|---|---|---|---|---|---|---|
+| mmap | 5.46 | 0.964 | 207 | 290 | 4742 | 206 | 210 | 51 |
+| buffered | 6.87 | 0.964 | 304 | 382 | 3303 | 307 | 93 | 53 |
+| direct-io | 6.49 | 0.964 | 301 | 444 | 3237 | 308 | 105 | 53 |
+| io-uring | 6.58 | 0.964 | 306 | 381 | 3228 | 314 | 93 | 52 |
+| io-uring + direct-io | 6.69 | 0.964 | 289 | 383 | 3447 | 326 | 99 | 56 |
+
+- Recall is identical on every backend in every configuration (same graph).
+- The four cached backends are equal within noise when the data is cached.
+- mmap is faster in memory: search ~1.45× at 50k L2 (~1.1× cosine, 1.15–1.4×
+  at 10k), exact scans ~2×, builds ~20 %. The cached path pays a shard lock
+  and a copy per record read. Whether this matters beyond RAM is what the
+  public-dataset runs must show; reducing it (e.g. reading a vector without
+  copying while the shard lock is held) is a possible later item.
+- Compare a change against this baseline with the same command and two runs
+  back to back before claiming a difference.
 
 ## Known trade-offs
 
