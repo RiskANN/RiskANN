@@ -1,16 +1,13 @@
 //! Linux direct-I/O alignment discovery and aligned memory primitives.
 //!
-//! This module deliberately does not change either storage backend. It provides
-//! the shared building blocks that buffered `O_DIRECT` and io_uring `O_DIRECT`
-//! paths can use later.
+//! Alignment is discovered once per open file and reused by the block layer
+//! (`DirectFile`, and `UringFile` when built with `direct-io`).
 
 use crate::common::StorageError;
-use std::alloc::{alloc_zeroed, dealloc, Layout};
+pub use crate::aligned::AlignedBuffer;
 use std::fs::File;
 use std::io;
-use std::ops::{Deref, DerefMut};
 use std::os::fd::AsRawFd;
-use std::ptr::NonNull;
 
 /// Alignment constraints reported by Linux for a file opened on a filesystem.
 ///
@@ -51,17 +48,23 @@ impl DirectIoAlignment {
             });
         }
 
-        if stat.stx_mask & libc::STATX_DIOALIGN != libc::STATX_DIOALIGN {
-            eprintln!(
-                "warning: STATX_DIOALIGN unavailable; \
-                 assuming 4096-byte memory and offset alignment"
-            );
-
+        if stat.stx_mask & libc::STATX_DIOALIGN != libc::STATX_DIOALIGN
+            || stat.stx_dio_offset_align == 0
+        {
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| {
+                eprintln!(
+                    "warning: STATX_DIOALIGN unavailable; \
+                     assuming 4096-byte memory and offset alignment"
+                );
+            });
             return Self::new(4096, 4096);
         }
 
+        // Kernels may report a memory alignment below a pointer's (e.g. 4 on
+        // NVMe). Any stricter power of two also satisfies the requirement.
         Self::new(
-            stat.stx_dio_mem_align as usize,
+            (stat.stx_dio_mem_align as usize).max(std::mem::align_of::<usize>()),
             stat.stx_dio_offset_align as usize,
         )
     }
@@ -110,72 +113,6 @@ impl DirectIoAlignment {
         let aligned_len = usize::try_from(aligned_end - start)
             .map_err(|_| StorageError::Overflow("aligned I/O range length"))?;
         Ok((start, aligned_len))
-    }
-}
-
-/// An owned, zero-initialized byte buffer whose address satisfies a requested
-/// alignment. The allocation is stable until this value is dropped.
-pub struct AlignedBuffer {
-    ptr: NonNull<u8>,
-    len: usize,
-    layout: Layout,
-}
-
-impl AlignedBuffer {
-    pub fn new(len: usize, alignment: usize) -> Result<Self, StorageError> {
-        if len == 0 {
-            return Err(StorageError::InvalidArgument(
-                "aligned buffer length must be non-zero".into(),
-            ));
-        }
-        if !alignment.is_power_of_two() || alignment < std::mem::align_of::<usize>() {
-            return Err(StorageError::InvalidArgument(format!(
-                "buffer alignment {alignment} must be a power of two and at least {}",
-                std::mem::align_of::<usize>()
-            )));
-        }
-        let layout = Layout::from_size_align(len, alignment)
-            .map_err(|_| StorageError::Overflow("aligned buffer layout"))?;
-        // SAFETY: layout is non-zero and valid. The returned allocation is
-        // owned by this value and released with the same layout in Drop.
-        let ptr = NonNull::new(unsafe { alloc_zeroed(layout) })
-            .ok_or_else(|| StorageError::Io {
-                context: "allocate aligned I/O buffer".into(),
-                source: io::Error::new(io::ErrorKind::OutOfMemory, "aligned allocation failed"),
-            })?;
-        Ok(Self { ptr, len, layout })
-    }
-
-    pub fn len(&self) -> usize { self.len }
-    pub fn is_empty(&self) -> bool { self.len == 0 }
-    pub fn alignment(&self) -> usize { self.layout.align() }
-    pub fn as_ptr(&self) -> *const u8 { self.ptr.as_ptr() }
-    pub fn as_mut_ptr(&mut self) -> *mut u8 { self.ptr.as_ptr() }
-}
-
-impl Deref for AlignedBuffer {
-    type Target = [u8];
-    fn deref(&self) -> &Self::Target {
-        // SAFETY: the allocation is valid for `len` bytes for self's lifetime.
-        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
-    }
-}
-
-impl DerefMut for AlignedBuffer {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        // SAFETY: &mut self guarantees unique access to the allocation.
-        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
-    }
-}
-
-// Moving the owned allocation between threads is safe; access remains governed
-// by Rust's exclusive/shared borrowing rules.
-unsafe impl Send for AlignedBuffer {}
-
-impl Drop for AlignedBuffer {
-    fn drop(&mut self) {
-        // SAFETY: ptr/layout are exactly the pair returned/used at allocation.
-        unsafe { dealloc(self.ptr.as_ptr(), self.layout) };
     }
 }
 

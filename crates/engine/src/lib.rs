@@ -22,6 +22,7 @@ pub use ingest::{
     OnError,
 };
 pub use riskann_core::distances::DistanceMetric;
+pub use storage::CacheStats;
 
 /// Limits enforced on every request. Documented in the README.
 pub mod limits {

@@ -715,6 +715,12 @@ impl Collection {
         &self.name
     }
 
+    /// Page-cache counters of the storage backend, or `None` for the mmap
+    /// backend (which relies on the kernel page cache).
+    pub fn storage_cache_stats(&self) -> Result<Option<storage::CacheStats>, EngineError> {
+        Ok(StorageBackend::cache_stats(&self.read_state()?.store))
+    }
+
     pub fn config(&self) -> &CollectionConfig {
         &self.config
     }
@@ -1551,6 +1557,17 @@ impl Collection {
         if let Err(e) = self.persist_locked(state) {
             tracing::error!(collection = %self.name, error = %e, "persisting bulk build failed");
             summary.fail(client_safe(&e));
+        }
+        if let Some(c) = StorageBackend::cache_stats(&state.store) {
+            tracing::info!(
+                collection = %self.name,
+                hit_ratio = c.hit_ratio(),
+                pages_read = c.pages_read,
+                pages_written = c.pages_written,
+                write_ios = c.write_ios,
+                evictions = c.evictions,
+                "bulk build: storage cache"
+            );
         }
     }
 

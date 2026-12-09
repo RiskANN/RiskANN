@@ -58,3 +58,72 @@ pub struct OpenReport {
     pub graph_capacity: u32,
     pub repaired: bool,
 }
+
+pub(crate) const F32_BYTES: usize = std::mem::size_of::<f32>();
+pub(crate) const U32_BYTES: usize = std::mem::size_of::<u32>();
+
+/// Record sizes in bytes: `(vector record, adjacency record)`.
+#[allow(dead_code)] // unused when only the mmap backend is compiled
+pub(crate) fn strides(dim: usize, r: usize) -> Result<(usize, usize), StorageError> {
+    if dim == 0 { return Err(StorageError::InvalidArgument("dim must be > 0".into())); }
+    if r == 0 { return Err(StorageError::InvalidArgument("r must be > 0".into())); }
+    let vs = dim.checked_mul(F32_BYTES).ok_or(StorageError::Overflow("vector record size"))?;
+    let gs = r.checked_mul(U32_BYTES).ok_or(StorageError::Overflow("graph record size"))?;
+    Ok((vs, gs))
+}
+
+#[allow(dead_code)]
+pub(crate) fn validate_capacity(capacity: u32) -> Result<(), StorageError> {
+    if capacity == 0 || capacity > MAX_CAPACITY {
+        return Err(StorageError::InvalidArgument(format!("capacity must be in 1..={MAX_CAPACITY}")));
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub(crate) fn byte_len(capacity: u32, stride: usize) -> Result<u64, StorageError> {
+    let bytes = (capacity as u64).checked_mul(stride as u64).ok_or(StorageError::Overflow("file size"))?;
+    usize::try_from(bytes).map_err(|_| StorageError::Overflow("file size"))?;
+    Ok(bytes)
+}
+
+#[allow(dead_code)]
+pub(crate) fn capacity_from_len(len: u64, stride: usize, name: &str) -> Result<u32, StorageError> {
+    let stride64 = u64::try_from(stride).map_err(|_| StorageError::Overflow("record size"))?;
+    if len == 0 { return Err(StorageError::Corrupt(format!("{name} is empty"))); }
+    if len % stride64 != 0 {
+        return Err(StorageError::Corrupt(format!("{name} length {len} is not a multiple of the record size {stride}")));
+    }
+    let cap = len / stride64;
+    if cap > MAX_CAPACITY as u64 {
+        return Err(StorageError::Corrupt(format!("{name} holds {cap} slots, more than the supported maximum")));
+    }
+    Ok(cap as u32)
+}
+
+/// Counters of a backend's block cache since it was opened.
+///
+/// `hits`/`misses` count page lookups (a record spanning two pages counts
+/// twice). `pages_read`/`pages_written` count pages moved to or from the
+/// file; `write_ios` counts write calls after coalescing adjacent pages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+    pub pages_read: u64,
+    pub pages_written: u64,
+    pub write_ios: u64,
+    pub page_size: usize,
+    pub capacity_pages: usize,
+    pub resident_pages: usize,
+    pub dirty_pages: usize,
+}
+
+impl CacheStats {
+    /// Fraction of page lookups served from memory (0 when nothing was read).
+    pub fn hit_ratio(&self) -> f64 {
+        let total = self.hits + self.misses;
+        if total == 0 { 0.0 } else { self.hits as f64 / total as f64 }
+    }
+}
