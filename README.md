@@ -268,8 +268,13 @@ RiskANN/
 ├── CHANGELOG.md               change log, audit findings, Phase-III verification record
 ├── LICENSE                    MIT
 ├── bench_results/             recorded benchmark output (CSV + JSON per run)
+├── Makefile                   BIGANN backend comparison (make, make search, make report, ...)
 ├── scripts/
-│   └── hw-ryzen7435hs-micron512/bench-env.sh   measurement environment for the maintainer's laptop
+│   ├── bench-suite.sh         the suite behind the Makefile
+│   ├── bench-report.py        report.md for a results directory; variation across them
+│   └── hw-ryzen7435hs-micron512/
+│       ├── bench-env.sh       measurement environment for the maintainer's laptop
+│       └── bench.mk           dataset and work paths on that machine
 ├── docs/
 │   ├── BENCHMARK_STANDARDS.md standard metrics, public datasets, URLs
 │   ├── DESIGN.md              design decisions and invariants
@@ -631,6 +636,8 @@ With `--gt` and distances, `recall_at_k` counts neighbours tied with the k-th tr
 `suite` accepts `--cache-mb`, `--uring-queue-depth`, `--cold-ef` and `--build-threads` too. The backend is the one `riskann-bench` was compiled with (§13.1); put `--work-dir` on the disk you want to measure, not on a `tmpfs`.
 
 **Measurement environment.** On the maintainer's laptop, wrap every run in `scripts/hw-ryzen7435hs-micron512/bench-env.sh` (`setup` before testing, `run -- riskann-bench …` per run, `teardown` afterwards): it enforces the 16 GiB memory budget with a cgroup, turns off btrfs compression for the work directory, and records cgroup peak memory and the device's I/O including traffic from other programs. Details and the reasons in `AGENTS.md` ("Bench environment"); other machines should copy the script and adjust it. What standard benchmarks report, and which public datasets fit: `docs/BENCHMARK_STANDARDS.md`.
+
+**Public-dataset suite (`make`).** The root `Makefile` runs the BIGANN comparison unattended: for every size in `SIZES` it builds (or reuses) one index, checks exact search against the published ground truth, searches it with all five backends under every memory budget in `BUDGETS` (each run in its own cgroup, starting with the index evicted from the page cache), and writes `results/<date-time>-<target>/report.md` with everything behind it. `make search` repeats only the searches, `make variation` compares runs, `make smoke` tries the pipeline on 1M vectors, and `make builds` compares builds across backends. Targets, settings and the disk and memory rules are in `AGENTS.md` ("Benchmark suite"); paths for the maintainer's machine are in `scripts/hw-ryzen7435hs-micron512/bench.mk`.
 
 ### 16.3 `suite` profiles
 

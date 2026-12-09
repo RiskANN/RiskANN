@@ -33,7 +33,8 @@ reverted on its own.
 | 7. Baseline: `standard` suite on all five backends, 256 MiB cache | `fc5c51d` | See "Baseline" below; results in `bench_results/baseline-256mib/` |
 | 8. Remove the server, web console and server-only engine code | `096a2dd` | Benchmark only; seeded runs give identical recall, visit and distance counts, out-degree and disk size (`--build-threads` 1 and 8) |
 | 9. Bench environment script for the maintainer's machine | `dfd264c` | cgroup memory limit, device-wide vs own I/O, cgroup peak memory; found btrfs compression skewing backends (see "Bench environment") |
-| 10. Dataset files, published ground truth, kept and reused indexes | (this commit) | BIGANN first 1M (u8, 128-d): built with io-uring + direct-io, searched again with mmap from the kept index: identical recall and visit counts, nothing written; synthetic results unchanged |
+| 10. Dataset files, published ground truth, kept and reused indexes | `b941858` | BIGANN first 1M (u8, 128-d): built with io-uring + direct-io, searched again with mmap from the kept index: identical recall and visit counts, nothing written; synthetic results unchanged |
+| 11. Unattended BIGANN suite: `make`, reports, variation | (this commit) | `make smoke` (1M, 5 backends, 16G and 1G): exact search = TEXMEX ground truth (1.0000), recall identical on all backends; found and fixed an unfair cache size for direct-io under small budgets |
 
 The original problem and its measurement: with `O_DIRECT`, every 128–256 byte
 record access was a 4 KiB transfer, every write a 4 KiB read-modify-write, and
@@ -185,6 +186,61 @@ $S teardown   # close it: removes the cgroup and /dev/shm scratch; keeps the wor
   speed under light load). Record what you used; the script stores it.
 - CPU pinning: `RISKANN_BENCH_CPUS=2-15 $S run ...` sets the child
   cgroup's `cpuset.cpus`. Default off; see the open item on pinning.
+
+### Benchmark suite (`make`)
+
+The root `Makefile` drives `scripts/bench-suite.sh` (generic) with the paths
+in `scripts/hw-ryzen7435hs-micron512/bench.mk` (this machine). Data in
+`~/.work/riskann-data/bigann/`: the first 100M BIGANN vectors
+(`base.1B.u8bin.first100M`, range download), `query.public.10K.u8bin`,
+big-ann ground truth `bigann-10M`, `bigann-100M`, and the TEXMEX tarball
+`bigann_gnd.tar.gz` (ground truth for 1M, 2M, 5M, 10M, 20M, 50M, 100M,
+200M, 500M, 1B; k = 1000; `make data` extracts the sizes in `SIZES`).
+
+| Target | What it does |
+|---|---|
+| `make` | For each size in `SIZES` (default `50M 100M`): build the index once with `BUILD_BACKEND` under `BUILD_MEM` (22G) unless kept, check exact search against the ground truth (`EXACT_QUERIES`), then search it with every backend in `BACKENDS` under every budget in `BUDGETS` (default `16G`), `RUNS` times; report |
+| `make search` | Search runs only on kept indexes (repeat for variation) |
+| `make indexes` | Builds only |
+| `make builds` | Every backend builds its own index under the first budget (build comparison) |
+| `make report`, `make variation` | `results/latest/report.md`; mean and spread across all `results/*` |
+| `make smoke` | The whole pipeline on 1M vectors, budgets 16G and 1G (minutes) |
+| `make status`, `make clean-indexes`, `make env-check` | Kept indexes and disk, cgroup; delete kept indexes; machine check |
+
+- Every run goes through `bench-env.sh run` with `RISKANN_BENCH_RUN_MEM`
+  = the budget (per-run child cgroup, swap off), after `bench-env.sh
+  drop-cache` evicts the index files from the page cache, so every run
+  starts cold and no run inherits another's cache.
+- File backends get `--cache-mb` = budget − 124 B × n (id maps) − 16 B × n
+  (metadata read on open) − ground-truth file size − queries − 256 MiB,
+  capped at 1.1 × the index, at least 64 MiB, so the direct-io backends
+  can use the same memory mmap gets for pages. mmap is bounded by the
+  cgroup limit alone; the buffered backends keep their cache **and** kernel
+  page cache within the same limit (double caching is part of what they
+  are). At 16G: 50M → 9.2 GiB cache, 100M → 2.7 GiB (id maps take 11.5 GiB).
+- Smoke test (1M, 2026-12-09, desktop running, 10M build in parallel):
+  a fixed 1 GiB headroom left direct-io a 256 MiB cache under a 1G budget
+  while mmap used ~780 MiB for pages (p50 at `ef` 32: 27 ms; with the
+  formula above, 557 MiB cache, 3.1 ms, cgroup peak 812 MiB). A budget
+  larger than the index measures in-memory behaviour for mmap and the
+  buffered backends; the report says so per budget.
+- Results: `results/<date-time>-<target>/` with `report.md`, `meta.txt`
+  (commit, settings), `env-check.txt`, `bench/` (JSON + `summary.csv`),
+  `env/` (cgroup peak, own and foreign I/O, 1 s samples), `logs/`,
+  `failures.txt`. `results/` is not in git.
+- Disk: the 50M (32 GB) and 100M (64 GB) indexes and the 12.8 GB source
+  do not fit together on the 105 GB free; with `KEEP_INDEXES=fit` a build
+  deletes other kept suite indexes (largest first, logged). A full `make`
+  over both sizes therefore rebuilds one of them every time; repeat runs
+  for variation should use `make search SIZES=...` on the kept one.
+- Build times at 50M/100M are unknown (open items 5 and 6 are not done);
+  the bench prints progress with an ETA every `PROGRESS_SECS`.
+
+**Final runs:** reboot, log in on a TTY without starting the desktop,
+optionally `echo performance | tee
+/sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference` as root,
+then `make` (and `btop` on another TTY). Afterwards `make report`; repeat
+`make search` (after a reboot for independent runs) and `make variation`.
 
 ### Baseline (in-memory, all backends)
 

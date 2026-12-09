@@ -23,6 +23,9 @@
 #             from other programs). A 1 s time series is kept in /dev/shm
 #             during the run, so recording does not use the disk under test.
 #   status    Show the cgroup and its limits.
+#   drop-cache FILE...  Evict the files' pages from the kernel page cache
+#             (posix_fadvise DONTNEED; no root needed), so the next run
+#             does not start with a cache left by the previous one.
 #   teardown  Remove the cgroup (and the /dev/shm scratch files).
 #
 # Usage
@@ -41,6 +44,7 @@ MEM_LIMIT=${RISKANN_BENCH_MEM:-16G}                 # RAM budget for the run
 CGROUP=${RISKANN_BENCH_CGROUP:-/sys/fs/cgroup/riskann}
 WORK_DIR=${RISKANN_BENCH_WORK:-$HOME/.work/riskann-work}  # collections go here
 CPUS=${RISKANN_BENCH_CPUS:-}                        # e.g. "2-15"; empty = no pinning
+RUN_MEM=${RISKANN_BENCH_RUN_MEM:-}                  # per-run memory.max (<= MEM_LIMIT); empty = MEM_LIMIT
 SAMPLE_SECS=${RISKANN_BENCH_SAMPLE_SECS:-1}
 SCRATCH=/dev/shm/riskann-bench-env                  # RAM-backed, not the disk under test
 FOREIGN_WARN_MIBS=${RISKANN_BENCH_FOREIGN_WARN_MIBS:-1}  # warn above this foreign MiB/s
@@ -165,6 +169,23 @@ cmd_status() {
     return 0
 }
 
+cmd_drop_cache() {
+    [ $# -gt 0 ] || die "drop-cache needs files"
+    python3 -I - "$@" <<'PY'
+import os, sys
+for path in sys.argv[1:]:
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)  # dirty pages cannot be dropped
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        print(f"bench-env: drop-cache {path}: {e}", file=sys.stderr)
+PY
+}
+
 cmd_teardown() {
     local c
     if [ -d "$CGROUP" ]; then
@@ -214,6 +235,10 @@ cmd_run() {
     csv="$SCRATCH/$label-$stamp.csv"
     mkdir "$child"
     if [ -n "$CPUS" ]; then echo "$CPUS" > "$child/cpuset.cpus"; fi
+    if [ -n "$RUN_MEM" ]; then
+        to_bytes "$RUN_MEM" > "$child/memory.max"
+        echo 0 > "$child/memory.swap.max"
+    fi
 
     local sampler_pid=
     cleanup() {
@@ -237,6 +262,8 @@ cmd_run() {
     local t1 d1 io peak
     t1=$(date +%s.%N); d1=$(devstat); io=$(iostat_of "$child")
     peak=$(cat "$child/memory.peak")
+    local run_max
+    run_max=$(sed 's/^max$/null/' "$child/memory.max")
     local ev_max ev_oom ev_kill ev_high cpu_us
     ev_max=$(event_of "$child" max); ev_oom=$(event_of "$child" oom)
     ev_kill=$(event_of "$child" oom_kill); ev_high=$(event_of "$child" high)
@@ -262,6 +289,7 @@ cmd_run() {
   "exit_code": $rc,
   "cgroup": {
     "memory_max_bytes": $(cat "$CGROUP/memory.max" | sed 's/^max$/null/'),
+    "run_memory_max_bytes": ${run_max:-null},
     "memory_swap_max": "$(cat "$CGROUP/memory.swap.max")",
     "memory_peak_bytes": $peak,
     "memory_events": {"max": $ev_max, "high": $ev_high, "oom": $ev_oom, "oom_kill": $ev_kill},
@@ -302,5 +330,6 @@ case ${1:-} in
     status) cmd_status ;;
     teardown) cmd_teardown ;;
     run) shift; cmd_run "$@" ;;
-    *) sed -n '2,36p' "$0"; exit 2 ;;
+    drop-cache) shift; cmd_drop_cache "$@" ;;
+    *) sed -n '2,40p' "$0"; exit 2 ;;
 esac

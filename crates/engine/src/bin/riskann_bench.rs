@@ -77,7 +77,8 @@ usage:
   riskann-bench run [--n 10000] [--dim 64] [--metric l2|cosine] [--distribution clustered|gaussian|uniform|clustered:N]
                     [--seed 42] [--queries 200] [--k 10] [--ef 16,32,64,128,256] [--r 32] [--alpha 1.2]
                     [--l-build 64] [--entry-points 64] [--build-mode bulk|incremental] [--threads 1] [--warmup 1]
-                    [--out bench_results] [--work-dir DIR] [--label NAME] [--index DIR]
+                    [--out bench_results] [--work-dir DIR] [--label NAME] [--index DIR] [--build-only yes]
+                    [--progress-secs 60]
                     [--cache-mb MiB] [--uring-queue-depth N] [--cold-ef 64] [--build-threads 0]
       dataset files instead of synthetic data (--n/--queries then default to all rows):
                     --base FILE --query-file FILE [--gt FILE [--gt-dist FILE]] [--exact-queries N]
@@ -172,6 +173,8 @@ struct RunConfig {
     work_dir: PathBuf,
     /// Keep the collection in this directory, and reuse it if it exists.
     index: Option<PathBuf>,
+    /// Build (or check a kept index) and stop: no search phases.
+    build_only: bool,
     /// Storage page-cache budget (sets `RISKANN_CACHE_MB`).
     cache_mb: Option<usize>,
     /// io_uring queue depth and batch size (sets `RISKANN_URING_*`).
@@ -180,6 +183,8 @@ struct RunConfig {
     cold_ef: usize,
     /// Bulk-build threads (resolved: 0 on the command line = all cores).
     build_threads: usize,
+    /// Seconds between build progress lines on stderr (0 = none).
+    progress_secs: u64,
 }
 
 const RUN_KEYS: &[&str] = &[
@@ -211,6 +216,8 @@ const RUN_KEYS: &[&str] = &[
     "gt-dist",
     "exact-queries",
     "index",
+    "build-only",
+    "progress-secs",
 ];
 
 /// First component of a file name ("base.1B.u8bin" -> "base"), prefixed
@@ -298,8 +305,9 @@ impl RunConfig {
         if !has_gt && a.values.contains_key("gt-dist") {
             return Err("--gt-dist needs --gt".into());
         }
-        let exact_queries: usize = a.get("exact-queries", if has_gt { 0 } else { queries })?;
-        if !has_gt && exact_queries != queries {
+        let build_only = matches!(a.get_str("build-only", "no").as_str(), "yes" | "true" | "1");
+        let exact_queries: usize = a.get("exact-queries", if has_gt || build_only { 0 } else { queries })?;
+        if !has_gt && !build_only && exact_queries != queries {
             return Err("without --gt, exact search is the ground truth: --exact-queries must equal --queries".into());
         }
         let data_tag = match &data {
@@ -343,6 +351,12 @@ impl RunConfig {
             out: PathBuf::from(a.get_str("out", "bench_results")),
             work_dir,
             index,
+            build_only: match a.get_str("build-only", "no").as_str() {
+                "yes" | "true" | "1" => true,
+                "no" | "false" | "0" => false,
+                _ => return Err("--build-only must be yes or no".into()),
+            },
+            progress_secs: a.get("progress-secs", 60u64)?,
             cache_mb: a.values.get("cache-mb").map(|v| v.parse()).transpose().map_err(|_| "--cache-mb must be an integer")?,
             uring_queue_depth: a
                 .values
@@ -363,6 +377,9 @@ impl RunConfig {
         }
         if cfg.cold_ef < cfg.k {
             return Err("--cold-ef must be >= --k".into());
+        }
+        if cfg.build_only && cfg.index.is_none() {
+            return Err("--build-only needs --index (the built collection would be deleted)".into());
         }
         if cfg.cache_mb == Some(0) || cfg.uring_queue_depth == Some(0) {
             return Err("--cache-mb and --uring-queue-depth must be positive".into());
@@ -385,6 +402,24 @@ impl RunConfig {
                 "n": self.n, "dim": self.dim,
             }),
         }
+    }
+
+    /// `dataset_json` plus the query and ground-truth details of this run.
+    fn dataset_report(&self) -> Value {
+        let mut dataset = self.dataset_json();
+        dataset["queries"] = json!(self.queries);
+        dataset["queries_held_out"] = json!(true);
+        if let DataSource::File { query_file, gt, gt_dist, .. } = &self.data {
+            dataset["query_file"] = json!(query_file.path);
+            dataset["ground_truth"] = json!(gt);
+            dataset["ground_truth_distances"] = json!(gt_dist);
+            dataset["recall_rule"] = json!(if gt.is_some() {
+                "recall_at_k counts neighbours tied with the k-th true distance (within 1e-6) as hits, as big-ann-benchmarks does; recall_at_k_strict does not"
+            } else {
+                "ground truth from exact_search"
+            });
+        }
+        dataset
     }
 
     fn index_json(&self) -> Value {
@@ -549,6 +584,75 @@ fn file_source(
     Ok(rx.into_iter())
 }
 
+/// Prints build progress to stderr every `--progress-secs` until dropped:
+/// vectors loaded, then nodes linked, with rate and a linear ETA.
+struct ProgressReporter {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ProgressReporter {
+    fn start(cfg: &RunConfig, progress: Arc<IngestProgress>, started: Instant) -> Self {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if cfg.progress_secs == 0 {
+            return Self { stop, handle: None };
+        }
+        let (label, n, every) = (cfg.label.clone(), cfg.n as u64, Duration::from_secs(cfg.progress_secs));
+        let flag = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let mut next = started + every;
+            // (time, nodes linked) when linking was first observed.
+            let mut link_start: Option<(Instant, u64)> = None;
+            while !flag.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(200));
+                let now = Instant::now();
+                if now < next {
+                    continue;
+                }
+                next = now + every;
+                let elapsed = now - started;
+                let read = progress.records_read.load(Ordering::Relaxed);
+                let linked = progress.nodes_linked.load(Ordering::Relaxed);
+                let peak = read_status_kb("/proc/self/status", "VmHWM:").unwrap_or(0) / 1024;
+                let line = if linked == 0 && read < n {
+                    format!("loading vectors {read}/{n} ({:.1} %)", 100.0 * read as f64 / n as f64)
+                } else if linked == 0 {
+                    "choosing entry points (full scans of the vectors)".to_string()
+                } else {
+                    let (t0, linked0) = *link_start.get_or_insert((now, linked));
+                    let since = (now - t0).as_secs_f64();
+                    let rate = if since > 0.0 { (linked - linked0) as f64 / since } else { 0.0 };
+                    let eta = if rate > 0.0 {
+                        format!("ETA {}", hms((n.saturating_sub(linked)) as f64 / rate))
+                    } else {
+                        "ETA n/a".into()
+                    };
+                    format!(
+                        "linking {linked}/{n} ({:.1} %), {rate:.0} nodes/s, {eta}",
+                        100.0 * linked as f64 / n as f64
+                    )
+                };
+                eprintln!("[{label}] {} build: {line} | peak RSS {peak} MiB", hms(elapsed.as_secs_f64()));
+            }
+        });
+        Self { stop, handle: Some(handle) }
+    }
+}
+
+impl Drop for ProgressReporter {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn hms(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
 /// Written into a kept index directory: what was built, and how.
 const INDEX_SIDECAR: &str = "bench-index.json";
 
@@ -604,7 +708,10 @@ fn build(cfg: &RunConfig, coll_dir: &Path, storage: &Value) -> Result<(Collectio
             Box::new(file_source(base, cfg.n, skip, Arc::clone(&source_bytes))?)
         }
     };
-    let summary = collection.ingest(source, &options, &IngestProgress::default());
+    let progress = Arc::new(IngestProgress::default());
+    let reporter = ProgressReporter::start(cfg, Arc::clone(&progress), build_start);
+    let summary = collection.ingest(source, &options, &progress);
+    drop(reporter);
     let secs = build_start.elapsed().as_secs_f64();
     let io = iostat::delta(&build_snap, &iostat::Snapshot::take(Some(&collection)), cfg.n as u64);
     if let Some(e) = &summary.error {
@@ -807,6 +914,48 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
     };
     let denom = cfg.k.min(cfg.n).max(1) as f64;
 
+    if cfg.build_only {
+        let disk_bytes = dir_size(&coll_dir);
+        drop(collection);
+        let result = json!({
+            "label": cfg.label,
+            "machine": machine,
+            "dataset": cfg.dataset_report(),
+            "index": cfg.index_json(),
+            "build_only": true,
+            "build_reused": build_info.reused,
+            "kept_index": cfg.index,
+            "build_threads": cfg.build_threads,
+            "build_secs": (!build_info.reused).then_some(build_info.secs),
+            "avg_out_degree": build_info.avg_degree,
+            "built_with": build_info.sidecar["built_with"],
+            "exact_baseline": exact.as_ref().map(|e| json!({
+                "queries": cfg.exact_queries,
+                "latency_us": {"p50": e.p50, "p95": e.p95, "p99": e.p99, "mean": e.mean},
+                "qps_single_thread": e.qps,
+                "recall_vs_ground_truth_file": exact_vs_gt,
+            })),
+            "disk_bytes": disk_bytes,
+            "peak_rss_kb": read_status_kb("/proc/self/status", "VmHWM:"),
+            "io": {
+                "storage": storage,
+                "build": build_info.io.as_ref().map(|b| b.to_json()),
+                "exact_baseline": exact_io.to_json(),
+            },
+        });
+        std::fs::create_dir_all(&cfg.out)?;
+        let json_path = cfg.out.join(format!("{}.json", cfg.label));
+        std::fs::write(&json_path, serde_json::to_string_pretty(&result)?)?;
+        eprintln!(
+            "[{}] build only: {} | index {} | wrote {}",
+            cfg.label,
+            if build_info.reused { "kept index checked".to_string() } else { format!("built in {}", hms(build_info.secs)) },
+            iostat::bytes(disk_bytes as f64),
+            json_path.display()
+        );
+        return Ok(vec![result]);
+    }
+
     // ---- ANN sweep ----
     let collection = Arc::new(collection);
     let mut rows = Vec::new();
@@ -923,19 +1072,7 @@ fn run(cfg: &RunConfig, machine: &Value) -> Result<Vec<Value>, BoxError> {
         std::fs::remove_dir_all(&coll_dir).ok();
     }
 
-    let mut dataset = cfg.dataset_json();
-    dataset["queries"] = json!(cfg.queries);
-    dataset["queries_held_out"] = json!(true);
-    if let DataSource::File { query_file, gt, gt_dist, .. } = &cfg.data {
-        dataset["query_file"] = json!(query_file.path);
-        dataset["ground_truth"] = json!(gt);
-        dataset["ground_truth_distances"] = json!(gt_dist);
-        dataset["recall_rule"] = json!(if gt.is_some() {
-            "recall_at_k counts neighbours tied with the k-th true distance (within 1e-6) as hits, as big-ann-benchmarks does; recall_at_k_strict does not"
-        } else {
-            "ground truth from exact_search"
-        });
-    }
+    let dataset = cfg.dataset_report();
     let cache_config = build_info
         .io
         .as_ref()

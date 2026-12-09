@@ -6,6 +6,13 @@ All notable changes to RiskANN are recorded here. The format follows [Keep a Cha
 
 The storage work (backends, page cache, parallel build, I/O accounting) is recorded step by step, with measurements, in `AGENTS.md` ("Status of the plan").
 
+### Added: unattended BIGANN suite (`make`)
+
+- Root `Makefile` + `scripts/bench-suite.sh`: per size, build (or reuse) one index, check exact search against the published ground truth, search it with every backend under every memory budget (own cgroup per run, index evicted from the page cache before each), repeat `RUNS` times; results with all JSON, environment records, logs and `report.md` under `results/<date-time>-<target>/`. Targets for search-only repeats, builds per backend, reports, variation across runs, a 1M smoke test, status and cleanup.
+- `scripts/bench-report.py`: per-size tables (builds and ground-truth checks; per budget and `ef_search`: recall with and without ties, latency, QPS, page reads, device reads, cold latency, peak RSS, cgroup peak, foreign I/O) and a variation report across result directories.
+- `riskann-bench`: `--build-only yes` (build or check a kept index, no searches) and build progress with ETA every `--progress-secs`.
+- `bench-env.sh`: per-run memory limit (`RISKANN_BENCH_RUN_MEM`) and `drop-cache FILE...`.
+
 ### Added: public dataset files and reusable indexes
 
 - `engine::datafile`: streaming readers for `.u8bin`, `.i8bin`, `.fbin` (a prefix downloaded with a range request works as is) and `.bvecs`, `.fvecs`; ground truth in big-ann format or `.ivecs` (+ `.fvecs` distances); big-ann-benchmarks' tie-aware recall.
