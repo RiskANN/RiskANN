@@ -26,6 +26,7 @@ reverted on its own.
 | 4a. Concurrent adjacency writes in storage | `321b404` | Prerequisite for 4c |
 | 4b. No I/O under cache locks; per-page stale check; io_uring ring pool | `b4d4056` | 16-thread direct-io build 65.5 s → 12.9 s |
 | 4c. Batch-parallel bulk build | `94f06e7` | 50k × 128: 100 s → 5.3 s at equal recall |
+| 5. Bench streams synthetic base vectors into the build | `fb98f22` | 300k × 128: peak RSS 760 → 445 MB; output byte-identical |
 
 The original problem and its measurement: with `O_DIRECT`, every 128–256 byte
 record access was a 4 KiB transfer, every write a 4 KiB read-modify-write, and
@@ -118,8 +119,9 @@ cargo run --release -p engine --bin riskann-bench --no-default-features \
   --cache-mb 8 --build-threads 0 --work-dir /path/on/disk
 ```
 
-- `--cache-mb` smaller than the data reproduces the larger-than-RAM I/O pattern
-  (the bench itself holds the dataset in memory).
+- `--cache-mb` smaller than the data reproduces the larger-than-RAM I/O pattern.
+  The bench streams synthetic base vectors into the build (only queries stay
+  in memory), so `peak_rss_kb` shows the engine's own memory.
 - Read `build_cpu_util`, `build_io_wait_frac`, `*_page_reads_per_*` and the
   cache hit ratio together; a hit ratio alone hides prefetched reads.
 - `bench_results/summary.csv` from before `4741d06` has an older column layout;
@@ -137,19 +139,87 @@ cargo run --release -p engine --bin riskann-bench --no-default-features \
 - io_uring keeps one ring per core per file (at most 64); queue depth defaults
   to 8 (`RISKANN_URING_QUEUE_DEPTH`). Depth 1 → 8 helped ~15 %; more did not.
 
+## Target test: public datasets larger than RAM
+
+The user will test with public ANN datasets larger than the development
+machine's 24 GiB of RAM (106 GB free on the NVMe as of 2026-12-09). Synthetic
+data from `riskann-bench` stays the tool for regression checks; the public
+sets are the real test.
+
+**Candidates** (big-ann-benchmarks / TEXMEX family; check sizes, formats and
+licences against each dataset's own page before relying on them):
+
+| Dataset | Type, dim | Metric | Bytes per vector in RiskANN (f32) |
+|---|---|---|---|
+| Deep1B (Yandex) | f32, 96 | L2 | 384 |
+| BIGANN / SIFT1B | u8, 128 | L2 | 512 (4× the file: stored as f32) |
+| MS Turing-ANNS | f32, 100 | L2 | 400 |
+| MS SPACEV | i8, 100 | L2 | 400 (4× the file) |
+
+Inner-product sets (e.g. Yandex Text-to-Image) need a metric RiskANN does not
+have (L2 and cosine only). All of these come as 1B vectors; tests use a prefix
+of the file (first N vectors).
+
+**Sizing** (calculated, R = 32, graph record = R × 4 B = 128 B):
+to exceed 24 GiB, `vectors.bin` needs about 67M Deep vectors or 50M SIFT
+vectors. Deep 100M: 38.4 GB vectors + 12.8 GB graph + 38.4 GB source file =
+~90 GB of disk, too close to the free space; Deep 80M (~72 GB) or SIFT 100M
+(51.2 + 12.8 + 12.8 GB source = ~77 GB) fit. A smaller download favours SIFT.
+
+**Ladder:** 1M (fits RAM: validates the reader and recall against the
+published ground truth, all backends) → 10M with `--cache-mb` well below the
+data (undersized-cache behaviour at scale) → 50–100M, larger than RAM.
+
+**Ground truth.** `exact_search` scans all of `vectors.bin` per query: at
+~3 GB/s, about 13 s per query for 38 GB (estimate), so 200 queries ≈ 45 min
+and the 10k-query sets are out of reach. Use the dataset's ground truth
+where it exists for the chosen prefix (big-ann-benchmarks publishes it for
+some subset sizes: verify which), otherwise compute it once with a blocked
+scan (all queries per pass over the base) and store it.
+
+**Blockers found so far** (they set the order of the open items below):
+- Only JSONL ingestion exists; as JSON text a 100M × 96 set is roughly 10×
+  the binary size, and parsing it dominates. A binary reader is needed.
+- **The page cache costs about twice its budget in RAM.** Every 4 KiB frame
+  is its own `alloc_zeroed(4096, align 4096)`; glibc places such blocks
+  8 KiB apart (measured: 16 384 pages → 128 MiB RSS). Misses allocate and
+  evictions free, so with 16 build threads and an 8 MiB cache linking also
+  shows 30–50 MB of transient heap (released after the build).
+- Per-vector engine memory: n=100k with an 8 MiB cache levels at 37 MB RSS
+  after loading; minus the cache (~16 MB at 2×) and the process baseline,
+  roughly 150–290 B per vector (rough; not yet measured by component),
+  mostly `external_ids: Vec<String>` and `id_map: HashMap<String, u32>`.
+  That is 15–29 GB at 100M vectors: on its own about the whole RAM.
+- `select_entry_points` makes one full scan per entry point (64 by default):
+  at 38 GB of vectors and a cache smaller than the data, ~2.4 TB of reads.
+- Build with an undersized cache: 300k × 128 with a 32 MiB cache at 16
+  threads (io-uring + direct-io, btrfs) had not finished after 10 min at
+  ~1.8 cores busy (observed 2026-12-09, run stopped). A build at 50–100M with
+  the cache a fraction of the data needs the partitioned build.
+
 ## Open items (not started, in suggested order)
 
-1. **Stream data into the build** so `riskann-bench` (and ingestion of large
-   files) need not hold the whole dataset in memory; required for a real
-   larger-than-RAM run.
-2. **Parallelise entry-point selection** (`select_entry_points` scans all
+1. **Cache frames from a slab**: allocate each shard's frames as one
+   page-aligned block and reuse a victim's buffer for the page replacing it
+   (pool the buffers of unlocked loads too). Expected: RSS ≈ budget instead
+   of ≈ 2×. Touches `cache.rs`: run the mutation tests.
+2. **Binary dataset reader**: stream `.fbin` / `.u8bin` / `.i8bin` (header
+   `u32 n, u32 dim`, then row-major data) and `.fvecs` / `.bvecs` into
+   ingestion as `SourceItem`s, converting to f32, with a first-N limit; and
+   `riskann-bench run --base FILE --queries FILE [--gt FILE]` using the
+   published ground truth (big-ann format: `u32 n, u32 k`, n×k `u32` ids,
+   then n×k `f32` distances). Verify the formats on a real file first.
+3. **Bounded per-vector engine memory** (150–290 B per vector, see above):
+   e.g. implicit dense ids (external id = index) for numeric
+   datasets, or an on-disk id map.
+4. **Parallelise entry-point selection** (`select_entry_points` scans all
    vectors once per entry point, single-threaded); now the largest serial part
-   of a bulk build.
-3. **Beam width W > 1** (expand several frontier nodes per step, as in
+   of a bulk build, and a blocker at 100M (see above). Consider sampling.
+5. **Partitioned build** (build memory-sized partitions and merge) for data far
+   larger than the cache, where random page reads dominate even in parallel.
+6. **Beam width W > 1** (expand several frontier nodes per step, as in
    DiskANN) to enlarge I/O batches within one search. Changes results; needs
    the recall check above.
-4. **Partitioned build** (build memory-sized partitions and merge) for data far
-   larger than the cache, where random page reads dominate even in parallel.
 
 ## Working conventions
 
