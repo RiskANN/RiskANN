@@ -1,8 +1,8 @@
 //! Record layer shared by every file-based backend.
 //!
 //! On-disk format (unchanged, shared with the mmap backend):
-//! * `vectors.bin`: `capacity` records of `dim` little-endian `f32`;
-//! * `graph.bin`: `capacity` records of `r` `u32`, padded with
+//! * `vectors.bin`: `capacity` records of `dim` native-endian `f32`;
+//! * `graph.bin`: `capacity` records of `r` native-endian `u32`, padded with
 //!   [`EMPTY_EDGE`] (fresh slots are all `0xFF`).
 //!
 //! All record access goes through one [`CachedFiles`] page cache; the

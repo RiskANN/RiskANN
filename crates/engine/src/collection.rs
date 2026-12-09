@@ -69,6 +69,19 @@ pub type EngineStore = storage::DirectIoDiskStore;
 #[cfg(all(not(feature = "mmap"), not(feature = "buffered"), feature = "io-uring"))]
 pub type EngineStore = storage::IoUringDiskStore;
 
+/// Name of the storage backend this build uses (from cargo features).
+pub const STORAGE_BACKEND: &str = if cfg!(feature = "mmap") {
+    "mmap"
+} else if cfg!(feature = "buffered") {
+    "buffered"
+} else if cfg!(all(feature = "io-uring", feature = "direct-io")) {
+    "io-uring+direct-io"
+} else if cfg!(feature = "io-uring") {
+    "io-uring"
+} else {
+    "direct-io"
+};
+
 #[cfg(any(
     all(feature = "mmap", any(feature = "buffered", feature = "direct-io", feature = "io-uring")),
     all(feature = "buffered", any(feature = "direct-io", feature = "io-uring")),

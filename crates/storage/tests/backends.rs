@@ -368,10 +368,11 @@ macro_rules! backend_suite {
                 s.flush().unwrap();
                 let raw_v = std::fs::read(dir.path().join(VECTORS_FILE)).unwrap();
                 let raw_g = std::fs::read(dir.path().join(GRAPH_FILE)).unwrap();
-                let le_f32: Vec<u8> = expect_v.iter().flat_map(|x| x.to_le_bytes()).collect();
-                let le_u32: Vec<u8> = expect_g.iter().flat_map(|x| x.to_le_bytes()).collect();
-                assert!(raw_v == le_f32, "vectors.bin differs from the documented layout");
-                assert!(raw_g == le_u32, "graph.bin differs from the documented layout");
+                // The documented format is native-endian (README §22).
+                let ne_f32: Vec<u8> = expect_v.iter().flat_map(|x| x.to_ne_bytes()).collect();
+                let ne_u32: Vec<u8> = expect_g.iter().flat_map(|x| x.to_ne_bytes()).collect();
+                assert!(raw_v == ne_f32, "vectors.bin differs from the documented layout");
+                assert!(raw_g == ne_u32, "graph.bin differs from the documented layout");
             }
 
             #[test]
