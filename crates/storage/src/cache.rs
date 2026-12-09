@@ -116,6 +116,8 @@ pub(crate) const GRAPH: usize = 1;
 /// Longest coalesced write-back transfer, in pages.
 const MAX_RUN_PAGES: usize = 64;
 const FREE: u64 = u64::MAX;
+/// Fewest pages a shard is given before the shard count is reduced.
+const MIN_FRAMES_PER_SHARD: usize = 256;
 
 #[inline]
 fn key(file: usize, page_no: u64) -> u64 { (page_no << 1) | file as u64 }
@@ -176,8 +178,10 @@ impl<F: BlockFile> CachedFiles<F> {
             .fold(64, usize::max)
             .next_power_of_two();
         let total_frames = (config.capacity_bytes / page).max(1);
-        // Never more shards than frames, so every shard can hold a page.
-        let mut shards = config.shards.min(total_frames);
+        // Each shard runs its own CLOCK over its own frames, so a small
+        // cache split many ways behaves like many tiny caches (measured:
+        // 1 MiB over 64 shards = 4 pages each). Keep shards large.
+        let mut shards = config.shards.min((total_frames / MIN_FRAMES_PER_SHARD).max(1));
         if !shards.is_power_of_two() {
             shards = shards.next_power_of_two() / 2;
         }
@@ -518,6 +522,7 @@ impl<F: BlockFile> CachedFiles<F> {
             write_ios: self.stats.write_ios.load(Relaxed),
             page_size: self.page,
             capacity_pages: self.frames_per_shard * self.shards.len(),
+            shards: self.shards.len(),
             resident_pages: resident,
             dirty_pages: dirty,
         }
@@ -644,6 +649,19 @@ mod tests {
         let mut out = vec![0u8; 4096];
         c.read(VEC, 0, &mut out).unwrap();
         assert!(out.iter().all(|&b| b == 1));
+    }
+
+    #[test]
+    fn shard_count_scales_with_capacity() {
+        let (_d, c) = setup(256);
+        assert_eq!((c.stats().shards, c.stats().capacity_pages), (1, 256));
+        let files = [
+            BufferedFile::open(&_d.0.join("c"), true, &()).unwrap(),
+            BufferedFile::open(&_d.0.join("d"), true, &()).unwrap(),
+        ];
+        let big = CachedFiles::new(files, [0, 0], &CacheConfig::default()).unwrap();
+        let s = big.stats();
+        assert_eq!((s.shards, s.capacity_pages), (64, (256 << 20) / 4096));
     }
 
     #[test]

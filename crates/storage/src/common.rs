@@ -116,6 +116,7 @@ pub struct CacheStats {
     pub write_ios: u64,
     pub page_size: usize,
     pub capacity_pages: usize,
+    pub shards: usize,
     pub resident_pages: usize,
     pub dirty_pages: usize,
 }
