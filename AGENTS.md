@@ -248,6 +248,11 @@ cache never reached its budget. Budget for a run as roughly
 
 - Commit each step separately with measured before/after numbers in the
   message; do not push or open pull requests unless asked.
+- **Update this file before every commit, in the same commit**: the status
+  table (step, commit, result; amend the hash in a follow-up only if it
+  cannot be known), new measurements and findings, the blockers, and the
+  open items (mark done, reorder, add what was found). A commit must never
+  leave AGENTS.md describing an older state of the branch.
 - Report results with their conditions (backend, filesystem, cache size, n,
   dim, threads) and say when a number is an estimate.
 - Keep `README.md` in step with behaviour (environment variables, bench
