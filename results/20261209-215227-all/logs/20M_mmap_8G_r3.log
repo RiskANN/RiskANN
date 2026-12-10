@@ -1,0 +1,28 @@
+[20M_mmap_8G_r3] reusing index /home/xeo/.work/riskann-work/suite-bigann-20M (built with "io-uring+direct-io")
+[20M_mmap_8G_r3] ef=16   recall@10=0.6678 p50=44865.7us p99=111146.0us
+[20M_mmap_8G_r3] ef=32   recall@10=0.7723 p50=49232.6us p99=120436.1us
+[20M_mmap_8G_r3] ef=64   recall@10=0.8548 p50=148568.4us p99=237073.9us
+[20M_mmap_8G_r3] ef=128  recall@10=0.9131 p50=277101.5us p99=405307.1us
+[20M_mmap_8G_r3] ef=256  recall@10=0.9508 p50=491900.1us p99=725807.6us
+[20M_mmap_8G_r3] cold search ef=64: p50=160390.9us p99=262033.5us | 320.82s | CPU 13% of a core (0.1 cores) | device read 8.2 GiB (4.2 MiB/query), write 0 B
+
+### 20M_mmap_8G_r3 — n=20000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=2000 backend=mmap build_threads=16
+build reused (kept index) | disk 12425.3 MiB | reload 12665.3 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 0.6678 | 44865.7 | 86846.2 | 111146.0 | 21 | 733.6 | 733.6 | 1.1 MiB |  | n/a |
+| 32 | 0.7723 | 49232.6 | 86546.6 | 120436.1 | 19 | 1074.1 | 1074.1 | 1.2 MiB |  | n/a |
+| 64 | 0.8548 | 148568.4 | 207179.7 | 237073.9 | 7 | 1691.2 | 1691.2 | 3.4 MiB |  | n/a |
+| 128 | 0.9131 | 277101.5 | 372173.6 | 405307.1 | 4 | 2833.0 | 2833.0 | 6.2 MiB |  | n/a |
+| 256 | 0.9508 | 491900.1 | 666754.2 | 725807.6 | 2 | 4905.1 | 4905.1 | 11.0 MiB |  | n/a |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       12.67s | CPU 98% of a core (1.0 cores) | device read 1.6 GiB (87 B/vector), write 0 B
+- cold search:  ef=64 p50 160390.9 us, p99 262033.5 us | 320.82s | CPU 13% of a core (0.1 cores) | device read 8.2 GiB (4.2 MiB/query), write 0 B
+
+[20M_mmap_8G_r3] wrote results/20261209-215227-all/bench/20M_mmap_8G_r3.json
+bench-env: 4548.4 s, cgroup peak 8192 MiB, own I/O read 151581.8 MiB write 0.0 MiB, foreign read 1.0 MiB write 57.0 MiB (0.01 MiB/s)
+bench-env: memory limit reached 712327 times (reclaim under the limit)
+bench-env: wrote results/20261209-215227-all/env/env-20M_mmap_8G_r3-20261210T113140.json

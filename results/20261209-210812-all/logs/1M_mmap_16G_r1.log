@@ -1,0 +1,21 @@
+[1M_mmap_16G_r1] reusing index /home/xeo/.work/riskann-work/suite-bigann-1M (built with "io-uring+direct-io")
+[1M_mmap_16G_r1] ef=32   recall@10=0.8857 p50=270.2us p99=455.1us
+[1M_mmap_16G_r1] ef=64   recall@10=0.9402 p50=445.7us p99=667.0us
+[1M_mmap_16G_r1] cold search ef=64: p50=460.4us p99=1781.8us | 0.49s | device read 0 B (0 B/query), write 0 B
+
+### 1M_mmap_16G_r1 — n=1000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=1000 backend=mmap build_threads=16
+build reused (kept index) | disk 619.8 MiB | reload 587.1 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 0.8857 | 270.2 | 372.4 | 455.1 | 3650 | 896.5 | 896.5 | 0 B |  | n/a |
+| 64 | 0.9402 | 445.7 | 591.2 | 667.0 | 2261 | 1426.3 | 1426.3 | 0 B |  | n/a |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       0.59s | CPU 100% of a core (1.0 cores) | device read 0 B (0 B/vector), write 0 B
+- cold search:  ef=64 p50 460.4 us, p99 1781.8 us | 0.49s | device read 0 B (0 B/query), write 0 B
+
+[1M_mmap_16G_r1] wrote results/20261209-210812-all/bench/1M_mmap_16G_r1.json
+bench-env: 4.5 s, cgroup peak 898 MiB, own I/O read 610.4 MiB write 0.0 MiB, foreign read 0.1 MiB write 2.8 MiB (0.63 MiB/s)
+bench-env: wrote results/20261209-210812-all/env/env-1M_mmap_16G_r1-20261209T210837.json

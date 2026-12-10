@@ -1,0 +1,21 @@
+[1M_buffered_16G_r1] reusing index /home/xeo/.work/riskann-work/suite-bigann-1M (built with "io-uring+direct-io")
+[1M_buffered_16G_r1] ef=32   recall@10=0.8857 p50=509.1us p99=819.0us
+[1M_buffered_16G_r1] ef=64   recall@10=0.9402 p50=864.3us p99=1256.1us
+[1M_buffered_16G_r1] cold search ef=64: p50=988.2us p99=3450.2us | 1.16s | CPU 99% of a core (1.0 cores) | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 124.8 page reads/query | prefetch batch 5.0 | I/O wait 18% of wall
+
+### 1M_buffered_16G_r1 — n=1000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=1000 backend=buffered build_threads=16
+build reused (kept index) | disk 619.8 MiB | reload 642.2 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 0.8857 | 509.1 | 703.9 | 819.0 | 1965 | 896.5 | 896.5 | 0 B | 0.0 | 100.0% |
+| 64 | 0.9402 | 864.3 | 1155.1 | 1256.1 | 1172 | 1426.3 | 1426.3 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       0.64s | CPU 100% of a core (1.0 cores) | device read 0 B (0 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 5% of wall
+- cold search:  ef=64 p50 988.2 us, p99 3450.2 us | 1.16s | CPU 99% of a core (1.0 cores) | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 124.8 page reads/query | prefetch batch 5.0 | I/O wait 18% of wall
+
+[1M_buffered_16G_r1] wrote results/20261209-205620-all/bench/1M_buffered_16G_r1.json
+bench-env: 17.8 s, cgroup peak 1478 MiB, own I/O read 610.4 MiB write 0.0 MiB, foreign read 0.1 MiB write 7.9 MiB (0.45 MiB/s)
+bench-env: wrote results/20261209-205620-all/env/env-1M_buffered_16G_r1-20261209T205651.json

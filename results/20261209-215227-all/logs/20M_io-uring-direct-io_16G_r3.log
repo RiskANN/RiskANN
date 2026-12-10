@@ -1,0 +1,28 @@
+[20M_io-uring-direct-io_16G_r3] reusing index /home/xeo/.work/riskann-work/suite-bigann-20M (built with "io-uring+direct-io")
+warning: STATX_DIOALIGN unavailable; assuming 4096-byte memory and offset alignment
+[20M_io-uring-direct-io_16G_r3] ef=16   recall@10=0.6678 p50=377.7us p99=660.2us
+[20M_io-uring-direct-io_16G_r3] ef=32   recall@10=0.7723 p50=627.7us p99=1049.2us
+[20M_io-uring-direct-io_16G_r3] ef=64   recall@10=0.8548 p50=1030.5us p99=1532.6us
+[20M_io-uring-direct-io_16G_r3] ef=128  recall@10=0.9131 p50=1837.4us p99=2552.2us
+[20M_io-uring-direct-io_16G_r3] ef=256  recall@10=0.9508 p50=3409.8us p99=4922.5us
+[20M_io-uring-direct-io_16G_r3] cold search ef=64: p50=37440.7us p99=81745.2us | 80.16s | CPU 20% of a core (0.2 cores) | device read 6.3 GiB (3.2 MiB/query), write 0 B | cache hit 100.0% | 823.9 page reads/query | prefetch batch 12.0 | I/O wait 95% of wall
+
+### 20M_io-uring-direct-io_16G_r3 — n=20000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=2000 backend=io-uring+direct-io build_threads=16
+build reused (kept index) | disk 12425.3 MiB | reload 24664.7 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 0.6678 | 377.7 | 559.6 | 660.2 | 2544 | 733.6 | 733.6 | 0 B | 0.0 | 100.0% |
+| 32 | 0.7723 | 627.7 | 870.1 | 1049.2 | 1559 | 1074.1 | 1074.1 | 0 B | 0.0 | 100.0% |
+| 64 | 0.8548 | 1030.5 | 1344.2 | 1532.6 | 973 | 1691.2 | 1691.2 | 0 B | 0.0 | 100.0% |
+| 128 | 0.9131 | 1837.4 | 2346.3 | 2552.2 | 555 | 2833.0 | 2833.0 | 0 B | 0.0 | 100.0% |
+| 256 | 0.9508 | 3409.8 | 4486.7 | 4922.5 | 299 | 4905.1 | 4905.1 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       24.66s | CPU 58% of a core (0.6 cores) | device read 2.4 GiB (128 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 56% of wall
+- cold search:  ef=64 p50 37440.7 us, p99 81745.2 us | 80.16s | CPU 20% of a core (0.2 cores) | device read 6.3 GiB (3.2 MiB/query), write 0 B | cache hit 100.0% | 823.9 page reads/query | prefetch batch 12.0 | I/O wait 95% of wall
+
+[20M_io-uring-direct-io_16G_r3] wrote results/20261209-215227-all/bench/20M_io-uring-direct-io_16G_r3.json
+bench-env: 306.8 s, cgroup peak 14942 MiB, own I/O read 20537.9 MiB write 0.0 MiB, foreign read 0.0 MiB write 4.2 MiB (0.01 MiB/s)
+bench-env: wrote results/20261209-215227-all/env/env-20M_io-uring-direct-io_16G_r3-20261210T013903.json

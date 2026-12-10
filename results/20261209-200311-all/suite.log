@@ -1,0 +1,25 @@
+[suite 20:03:20] results in results/20261209-200311-all
+[suite 20:03:29] start 1M_build_io-uring-direct-io (backend io-uring-direct-io, memory 22G)
+[suite 20:11:15] done 1M_build_io-uring-direct-io in 466 s
+[suite 20:11:15] start 1M_mmap_16G_r1 (backend mmap, memory 16G)
+[suite 20:11:23] done 1M_mmap_16G_r1 in 8 s
+[suite 20:11:23] start 1M_buffered_16G_r1 (backend buffered, memory 16G)
+[suite 20:11:53] done 1M_buffered_16G_r1 in 30 s
+[suite 20:11:53] start 1M_direct-io_16G_r1 (backend direct-io, memory 16G)
+[suite 20:13:17] done 1M_direct-io_16G_r1 in 84 s
+[suite 20:13:17] start 1M_io-uring_16G_r1 (backend io-uring, memory 16G)
+[suite 20:13:41] done 1M_io-uring_16G_r1 in 24 s
+[suite 20:13:41] start 1M_io-uring-direct-io_16G_r1 (backend io-uring-direct-io, memory 16G)
+[suite 20:14:16] done 1M_io-uring-direct-io_16G_r1 in 35 s
+[suite 20:14:16] start 1M_mmap_1G_r1 (backend mmap, memory 1G)
+[suite 20:14:27] done 1M_mmap_1G_r1 in 11 s
+[suite 20:14:27] start 1M_buffered_1G_r1 (backend buffered, memory 1G)
+[suite 20:17:56] done 1M_buffered_1G_r1 in 209 s
+[suite 20:17:56] start 1M_direct-io_1G_r1 (backend direct-io, memory 1G)
+[suite 20:34:02] done 1M_direct-io_1G_r1 in 966 s
+[suite 20:34:02] start 1M_io-uring_1G_r1 (backend io-uring, memory 1G)
+[suite 20:37:06] done 1M_io-uring_1G_r1 in 184 s
+[suite 20:37:06] start 1M_io-uring-direct-io_1G_r1 (backend io-uring-direct-io, memory 1G)
+[suite 20:42:43] done 1M_io-uring-direct-io_1G_r1 in 337 s
+[suite 20:42:43] report: results/20261209-200311-all/report.md
+[suite 20:42:43] all runs finished

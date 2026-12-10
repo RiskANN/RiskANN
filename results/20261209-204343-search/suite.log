@@ -1,0 +1,5 @@
+[suite 20:43:52] results in results/20261209-204343-search
+[suite 20:44:00] start 1M_io-uring-direct-io_1G_r1 (backend io-uring-direct-io, memory 1G)
+[suite 20:44:56] done 1M_io-uring-direct-io_1G_r1 in 55 s
+[suite 20:44:56] report: results/20261209-204343-search/report.md
+[suite 20:44:56] all runs finished

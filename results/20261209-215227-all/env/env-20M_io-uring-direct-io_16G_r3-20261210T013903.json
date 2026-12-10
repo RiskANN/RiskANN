@@ -1,0 +1,28 @@
+{
+  "label": "20M_io-uring-direct-io_16G_r3",
+  "command": "/home/xeo/.work/RiskANN/target/bench/io-uring-direct-io/release/riskann-bench run --base /home/xeo/.work/riskann-data/bigann/base.1B.u8bin.first100M --n 20000000 --query-file /home/xeo/.work/riskann-data/bigann/query.public.10K.u8bin --queries 2000 --k 10 --r 32 --gt /home/xeo/.work/riskann-data/bigann/gnd/idx_20M.ivecs --gt-dist /home/xeo/.work/riskann-data/bigann/gnd/dis_20M.fvecs --index /home/xeo/.work/riskann-work/suite-bigann-20M --ef 16,32,64,128,256 --threads 16 --warmup 1 --exact-queries 0 --cache-mb 12045 --out results/20261209-215227-all/bench --label 20M_io-uring-direct-io_16G_r3 --work-dir /home/xeo/.work/riskann-work",
+  "started": "20261210T013903",
+  "wall_secs": 306.844,
+  "exit_code": 0,
+  "cgroup": {
+    "memory_max_bytes": 23622320128,
+    "run_memory_max_bytes": 17179869184,
+    "memory_swap_max": "0",
+    "memory_peak_bytes": 15668326400,
+    "memory_events": {"max": 0, "high": 0, "oom": 0, "oom_kill": 0},
+    "cpu_usage_secs": 141.896,
+    "io": {"read_bytes": 21535563776, "write_bytes": 0, "read_ios": 5257706, "write_ios": 0}
+  },
+  "device": {
+    "name": "nvme0n1",
+    "read_bytes": 21535563776, "write_bytes": 4419584, "read_ios": 4162201, "write_ios": 292,
+    "busy_ms": 214700,
+    "utilization": 0.6997
+  },
+  "foreign": {
+    "read_bytes": 0, "write_bytes": 4419584,
+    "mib_per_sec": 0.014
+  },
+  "samples_csv": "20M_io-uring-direct-io_16G_r3-20261210T013903.csv",
+  "environment": { "kernel": "7.3.7-gentoo-dist", "cpu_model": "AMD Ryzen 7 7435HS", "governor": "powersave", "energy_performance_preference": "balance_performance", "boost": "1", "ac_online": "1", "swap_devices": 1, "io_scheduler": "[none] mq-deadline kyber bfq ", "device_model": "Micron MTFDKCD512QFM-1BD1AABLA", "work_dir": "/home/xeo/.work/riskann-work", "work_dir_mount_options": "rw,noatime,compress=zstd:4,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/@", "work_dir_attrs": "---------------------m", "cpus_pinned": "none" }
+}

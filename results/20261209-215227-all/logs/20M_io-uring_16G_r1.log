@@ -1,0 +1,28 @@
+[20M_io-uring_16G_r1] reusing index /home/xeo/.work/riskann-work/suite-bigann-20M (built with "io-uring+direct-io")
+[20M_io-uring_16G_r1] ef=16   recall@10=0.6678 p50=371.7us p99=648.5us
+[20M_io-uring_16G_r1] ef=32   recall@10=0.7723 p50=595.7us p99=1009.6us
+[20M_io-uring_16G_r1] ef=64   recall@10=0.8548 p50=1025.8us p99=1520.8us
+[20M_io-uring_16G_r1] ef=128  recall@10=0.9131 p50=1899.6us p99=2655.2us
+[20M_io-uring_16G_r1] ef=256  recall@10=0.9508 p50=3444.9us p99=4770.1us
+[20M_io-uring_16G_r1] cold search ef=64: p50=44173.3us p99=98967.2us | 94.99s | CPU 23% of a core (0.2 cores) | device read 8.1 GiB (4.1 MiB/query), write 0 B | cache hit 100.0% | 823.9 page reads/query | prefetch batch 12.0 | I/O wait 96% of wall
+
+### 20M_io-uring_16G_r1 — n=20000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=2000 backend=io-uring build_threads=16
+build reused (kept index) | disk 12425.3 MiB | reload 11256.6 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 0.6678 | 371.7 | 545.9 | 648.5 | 2592 | 733.6 | 733.6 | 0 B | 0.0 | 100.0% |
+| 32 | 0.7723 | 595.7 | 831.7 | 1009.6 | 1642 | 1074.1 | 1074.1 | 0 B | 0.0 | 100.0% |
+| 64 | 0.8548 | 1025.8 | 1327.0 | 1520.8 | 983 | 1691.2 | 1691.2 | 0 B | 0.0 | 100.0% |
+| 128 | 0.9131 | 1899.6 | 2432.2 | 2655.2 | 535 | 2833.0 | 2833.0 | 0 B | 0.0 | 100.0% |
+| 256 | 0.9508 | 3444.9 | 4518.3 | 4770.1 | 296 | 4905.1 | 4905.1 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       11.26s | CPU 98% of a core (1.0 cores) | device read 2.4 GiB (128 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 7% of wall
+- cold search:  ef=64 p50 44173.3 us, p99 98967.2 us | 94.99s | CPU 23% of a core (0.2 cores) | device read 8.1 GiB (4.1 MiB/query), write 0 B | cache hit 100.0% | 823.9 page reads/query | prefetch batch 12.0 | I/O wait 96% of wall
+
+[20M_io-uring_16G_r1] wrote results/20261209-215227-all/bench/20M_io-uring_16G_r1.json
+bench-env: 316.8 s, cgroup peak 16384 MiB, own I/O read 25969.1 MiB write 0.0 MiB, foreign read 0.0 MiB write 5.8 MiB (0.02 MiB/s)
+bench-env: memory limit reached 88796 times (reclaim under the limit)
+bench-env: wrote results/20261209-215227-all/env/env-20M_io-uring_16G_r1-20261210T001133.json

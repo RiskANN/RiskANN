@@ -1,0 +1,28 @@
+[20M_buffered_16G_r2] reusing index /home/xeo/.work/riskann-work/suite-bigann-20M (built with "io-uring+direct-io")
+[20M_buffered_16G_r2] ef=16   recall@10=0.6678 p50=373.6us p99=656.8us
+[20M_buffered_16G_r2] ef=32   recall@10=0.7723 p50=605.0us p99=988.0us
+[20M_buffered_16G_r2] ef=64   recall@10=0.8548 p50=1030.1us p99=1519.7us
+[20M_buffered_16G_r2] ef=128  recall@10=0.9131 p50=1850.4us p99=2563.2us
+[20M_buffered_16G_r2] ef=256  recall@10=0.9508 p50=3476.2us p99=4836.9us
+[20M_buffered_16G_r2] cold search ef=64: p50=112537.1us p99=294349.0us | 253.58s | CPU 12% of a core (0.1 cores) | device read 7.9 GiB (4.0 MiB/query), write 0 B | cache hit 100.0% | 823.9 page reads/query | prefetch batch 12.0 | I/O wait 98% of wall
+
+### 20M_buffered_16G_r2 — n=20000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=2000 backend=buffered build_threads=16
+build reused (kept index) | disk 12425.3 MiB | reload 11501.2 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 0.6678 | 373.6 | 550.4 | 656.8 | 2577 | 733.6 | 733.6 | 0 B | 0.0 | 100.0% |
+| 32 | 0.7723 | 605.0 | 848.1 | 988.0 | 1615 | 1074.1 | 1074.1 | 0 B | 0.0 | 100.0% |
+| 64 | 0.8548 | 1030.1 | 1331.9 | 1519.7 | 978 | 1691.2 | 1691.2 | 0 B | 0.0 | 100.0% |
+| 128 | 0.9131 | 1850.4 | 2363.1 | 2563.2 | 550 | 2833.0 | 2833.0 | 0 B | 0.0 | 100.0% |
+| 256 | 0.9508 | 3476.2 | 4540.1 | 4836.9 | 293 | 4905.1 | 4905.1 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       11.50s | CPU 98% of a core (1.0 cores) | device read 2.4 GiB (128 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 9% of wall
+- cold search:  ef=64 p50 112537.1 us, p99 294349.0 us | 253.58s | CPU 12% of a core (0.1 cores) | device read 7.9 GiB (4.0 MiB/query), write 0 B | cache hit 100.0% | 823.9 page reads/query | prefetch batch 12.0 | I/O wait 98% of wall
+
+[20M_buffered_16G_r2] wrote results/20261209-215227-all/bench/20M_buffered_16G_r2.json
+bench-env: 675.0 s, cgroup peak 16384 MiB, own I/O read 26149.6 MiB write 0.0 MiB, foreign read 0.0 MiB write 7.5 MiB (0.01 MiB/s)
+bench-env: memory limit reached 90885 times (reclaim under the limit)
+bench-env: wrote results/20261209-215227-all/env/env-20M_buffered_16G_r2-20261210T002907.json

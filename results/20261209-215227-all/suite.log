@@ -1,0 +1,64 @@
+[suite 21:52:33] results in results/20261209-215227-all
+[suite 21:52:39] start 20M_build_io-uring-direct-io (backend io-uring-direct-io, memory 22G)
+[suite 23:40:06] done 20M_build_io-uring-direct-io in 6447 s
+[suite 23:40:06] start 20M_mmap_16G_r1 (backend mmap, memory 16G)
+[suite 23:45:41] done 20M_mmap_16G_r1 in 335 s
+[suite 23:45:43] start 20M_buffered_16G_r1 (backend buffered, memory 16G)
+[suite 23:56:52] done 20M_buffered_16G_r1 in 669 s
+[suite 23:56:53] start 20M_direct-io_16G_r1 (backend direct-io, memory 16G)
+[suite 00:11:32] done 20M_direct-io_16G_r1 in 879 s
+[suite 00:11:33] start 20M_io-uring_16G_r1 (backend io-uring, memory 16G)
+[suite 00:16:49] done 20M_io-uring_16G_r1 in 316 s
+[suite 00:16:50] start 20M_io-uring-direct-io_16G_r1 (backend io-uring-direct-io, memory 16G)
+[suite 00:22:17] done 20M_io-uring-direct-io_16G_r1 in 327 s
+[suite 00:22:17] start 20M_mmap_16G_r2 (backend mmap, memory 16G)
+[suite 00:29:05] done 20M_mmap_16G_r2 in 408 s
+[suite 00:29:07] start 20M_buffered_16G_r2 (backend buffered, memory 16G)
+[suite 00:40:22] done 20M_buffered_16G_r2 in 675 s
+[suite 00:40:23] start 20M_direct-io_16G_r2 (backend direct-io, memory 16G)
+[suite 00:53:16] done 20M_direct-io_16G_r2 in 773 s
+[suite 00:53:16] start 20M_io-uring_16G_r2 (backend io-uring, memory 16G)
+[suite 00:58:22] done 20M_io-uring_16G_r2 in 306 s
+[suite 00:58:23] start 20M_io-uring-direct-io_16G_r2 (backend io-uring-direct-io, memory 16G)
+[suite 01:03:29] done 20M_io-uring-direct-io_16G_r2 in 306 s
+[suite 01:03:29] start 20M_mmap_16G_r3 (backend mmap, memory 16G)
+[suite 01:09:49] done 20M_mmap_16G_r3 in 380 s
+[suite 01:09:51] start 20M_buffered_16G_r3 (backend buffered, memory 16G)
+[suite 01:21:07] done 20M_buffered_16G_r3 in 676 s
+[suite 01:21:08] start 20M_direct-io_16G_r3 (backend direct-io, memory 16G)
+[suite 01:33:54] done 20M_direct-io_16G_r3 in 766 s
+[suite 01:33:54] start 20M_io-uring_16G_r3 (backend io-uring, memory 16G)
+[suite 01:39:02] done 20M_io-uring_16G_r3 in 308 s
+[suite 01:39:03] start 20M_io-uring-direct-io_16G_r3 (backend io-uring-direct-io, memory 16G)
+[suite 01:44:10] done 20M_io-uring-direct-io_16G_r3 in 307 s
+[suite 01:44:10] start 20M_mmap_8G_r1 (backend mmap, memory 8G)
+[suite 03:01:27] done 20M_mmap_8G_r1 in 4637 s
+[suite 03:01:28] start 20M_buffered_8G_r1 (backend buffered, memory 8G)
+[suite 04:19:58] done 20M_buffered_8G_r1 in 4710 s
+[suite 04:19:59] start 20M_direct-io_8G_r1 (backend direct-io, memory 8G)
+[suite 05:37:43] done 20M_direct-io_8G_r1 in 4664 s
+[suite 05:37:43] start 20M_io-uring_8G_r1 (backend io-uring, memory 8G)
+[suite 06:08:48] done 20M_io-uring_8G_r1 in 1865 s
+[suite 06:08:48] start 20M_io-uring-direct-io_8G_r1 (backend io-uring-direct-io, memory 8G)
+[suite 06:37:14] done 20M_io-uring-direct-io_8G_r1 in 1706 s
+[suite 06:37:14] start 20M_mmap_8G_r2 (backend mmap, memory 8G)
+[suite 07:55:30] done 20M_mmap_8G_r2 in 4696 s
+[suite 07:55:31] start 20M_buffered_8G_r2 (backend buffered, memory 8G)
+[suite 09:13:57] done 20M_buffered_8G_r2 in 4706 s
+[suite 09:13:58] start 20M_direct-io_8G_r2 (backend direct-io, memory 8G)
+[suite 10:31:50] done 20M_direct-io_8G_r2 in 4672 s
+[suite 10:31:50] start 20M_io-uring_8G_r2 (backend io-uring, memory 8G)
+[suite 11:02:59] done 20M_io-uring_8G_r2 in 1869 s
+[suite 11:03:00] start 20M_io-uring-direct-io_8G_r2 (backend io-uring-direct-io, memory 8G)
+[suite 11:31:40] done 20M_io-uring-direct-io_8G_r2 in 1720 s
+[suite 11:31:40] start 20M_mmap_8G_r3 (backend mmap, memory 8G)
+[suite 12:47:29] done 20M_mmap_8G_r3 in 4549 s
+[suite 12:47:30] start 20M_buffered_8G_r3 (backend buffered, memory 8G)
+[suite 14:06:11] done 20M_buffered_8G_r3 in 4721 s
+[suite 14:06:12] start 20M_direct-io_8G_r3 (backend direct-io, memory 8G)
+[suite 15:24:24] done 20M_direct-io_8G_r3 in 4692 s
+[suite 15:24:24] start 20M_io-uring_8G_r3 (backend io-uring, memory 8G)
+[suite 15:55:38] done 20M_io-uring_8G_r3 in 1874 s
+[suite 15:55:39] start 20M_io-uring-direct-io_8G_r3 (backend io-uring-direct-io, memory 8G)
+[suite 16:24:09] done 20M_io-uring-direct-io_8G_r3 in 1710 s
+[suite 16:24:09] start 50M_build_io-uring-direct-io (backend io-uring-direct-io, memory 22G)

@@ -1,0 +1,28 @@
+{
+  "label": "20M_build_io-uring-direct-io",
+  "command": "/home/xeo/.work/RiskANN/target/bench/io-uring-direct-io/release/riskann-bench run --base /home/xeo/.work/riskann-data/bigann/base.1B.u8bin.first100M --n 20000000 --query-file /home/xeo/.work/riskann-data/bigann/query.public.10K.u8bin --queries 2000 --k 10 --r 32 --gt /home/xeo/.work/riskann-data/bigann/gnd/idx_20M.ivecs --gt-dist /home/xeo/.work/riskann-data/bigann/gnd/dis_20M.fvecs --index /home/xeo/.work/riskann-work/suite-bigann-20M --build-only yes --exact-queries 10 --cache-mb 13427 --build-threads 0 --progress-secs 60 --out results/20261209-215227-all/bench --label 20M_build_io-uring-direct-io --work-dir /home/xeo/.work/riskann-work",
+  "started": "20261209T215239",
+  "wall_secs": 6445.692,
+  "exit_code": 0,
+  "cgroup": {
+    "memory_max_bytes": 23622320128,
+    "run_memory_max_bytes": 23622320128,
+    "memory_swap_max": "0",
+    "memory_peak_bytes": 16935514112,
+    "memory_events": {"max": 0, "high": 0, "oom": 0, "oom_kill": 0},
+    "cpu_usage_secs": 88571.384,
+    "io": {"read_bytes": 5119488000, "write_bytes": 15609573376, "read_ios": 645623, "write_ios": 120213}
+  },
+  "device": {
+    "name": "nvme0n1",
+    "read_bytes": 5197045760, "write_bytes": 16021577728, "read_ios": 650058, "write_ios": 145904,
+    "busy_ms": 58816,
+    "utilization": 0.0091
+  },
+  "foreign": {
+    "read_bytes": 77557760, "write_bytes": 412004352,
+    "mib_per_sec": 0.072
+  },
+  "samples_csv": "20M_build_io-uring-direct-io-20261209T215239.csv",
+  "environment": { "kernel": "7.3.7-gentoo-dist", "cpu_model": "AMD Ryzen 7 7435HS", "governor": "powersave", "energy_performance_preference": "balance_performance", "boost": "1", "ac_online": "1", "swap_devices": 1, "io_scheduler": "[none] mq-deadline kyber bfq ", "device_model": "Micron MTFDKCD512QFM-1BD1AABLA", "work_dir": "/home/xeo/.work/riskann-work", "work_dir_mount_options": "rw,noatime,compress=zstd:4,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/@", "work_dir_attrs": "---------------------m", "cpus_pinned": "none" }
+}

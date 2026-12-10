@@ -1,0 +1,527 @@
+{
+  "avg_out_degree": 31.16375345,
+  "build_algorithm": "batch-parallel",
+  "build_reused": true,
+  "build_secs": null,
+  "build_threads": 16,
+  "built_with": {
+    "avg_out_degree": 31.16375345,
+    "backend": "io-uring+direct-io",
+    "build_secs": 6401.430774905,
+    "build_threads": 16,
+    "io": {
+      "cache": {
+        "buffer_bytes_at_end": 12801015808,
+        "evictions": 0,
+        "hit_ratio": 0.9999287817547196,
+        "hits": 43876080219,
+        "io_wait_fraction": 0.007000049922252731,
+        "mean_prefetch_batch": null,
+        "misses": 3125000,
+        "pages_read": 3125000,
+        "pages_read_per_op": 0.15625,
+        "pages_written": 3125000,
+        "prefetch_batches": 0,
+        "prefetched_pages": 0,
+        "read_wait_secs": 28.753803,
+        "resident_bytes_at_end": 12800000000,
+        "resident_pages_at_end": 3125000,
+        "write_ios": 48829,
+        "write_wait_secs": 16.056532
+      },
+      "cpu_secs": 88527.22,
+      "cpu_utilization": 13.82928646880793,
+      "ops": 20000000,
+      "proc_io": {
+        "bytes_passed_to_write_syscalls": 228903368,
+        "bytes_requested_by_read_syscalls": 2562855632,
+        "device_read_bytes": 5050359808,
+        "device_read_bytes_per_op": 252.5179904,
+        "device_write_bytes": 15609626624,
+        "device_write_bytes_per_op": 780.4813312,
+        "read_syscalls": 1479,
+        "read_syscalls_per_op": 0.00007395,
+        "write_syscalls": 958,
+        "write_syscalls_per_op": 0.0000479
+      },
+      "wall_secs": 6401.430775165
+    },
+    "source_read_bytes": 2560000008,
+    "storage": {
+      "backend": "io-uring+direct-io",
+      "env": {
+        "RISKANN_CACHE_MB": "13427",
+        "RISKANN_CACHE_PAGE_BYTES": null,
+        "RISKANN_URING_BATCH_SIZE": null,
+        "RISKANN_URING_QUEUE_DEPTH": null
+      },
+      "kernel_page_cache_bypassed": true,
+      "work_dir_filesystem": {
+        "mount_point": "/",
+        "options": "rw,noatime,rw,compress=zstd:4,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/@",
+        "source": "/dev/nvme0n1p3",
+        "type": "btrfs"
+      }
+    }
+  },
+  "dataset": {
+    "base": "/home/xeo/.work/riskann-data/bigann/base.1B.u8bin.first100M",
+    "base_format": "Bin u8",
+    "dim": 128,
+    "ground_truth": "/home/xeo/.work/riskann-data/bigann/gnd/idx_20M.ivecs",
+    "ground_truth_distances": "/home/xeo/.work/riskann-data/bigann/gnd/dis_20M.fvecs",
+    "n": 20000000,
+    "queries": 2000,
+    "queries_held_out": true,
+    "query_file": "/home/xeo/.work/riskann-data/bigann/query.public.10K.u8bin",
+    "recall_rule": "recall_at_k counts neighbours tied with the k-th true distance (within 1e-6) as hits, as big-ann-benchmarks does; recall_at_k_strict does not",
+    "source": "file"
+  },
+  "disk_bytes": 13028891937,
+  "exact_baseline": null,
+  "index": {
+    "alpha": 1.2000000476837158,
+    "build_mode": "bulk",
+    "entry_points": 64,
+    "l_build": 64,
+    "metric": "L2",
+    "r": 32
+  },
+  "io": {
+    "build": null,
+    "cache_config": {
+      "capacity_bytes": 4040163328,
+      "capacity_pages": 986368,
+      "page_size": 4096,
+      "shards": 64
+    },
+    "cold_search": {
+      "ef_search": 64,
+      "io": {
+        "cache": {
+          "buffer_bytes_at_end": 4041211904,
+          "evictions": 1684818,
+          "hit_ratio": 0.9728715731170431,
+          "hits": 3431427,
+          "io_wait_fraction": 0.963418341859786,
+          "mean_prefetch_batch": 13.993521587533898,
+          "misses": 95685,
+          "pages_read": 2046186,
+          "pages_read_per_op": 1023.093,
+          "pages_written": 0,
+          "prefetch_batches": 139386,
+          "prefetched_pages": 1950501,
+          "read_wait_secs": 112.758549,
+          "resident_bytes_at_end": 4040163328,
+          "resident_pages_at_end": 986368,
+          "write_ios": 0,
+          "write_wait_secs": 0.0
+        },
+        "cpu_secs": 27.39,
+        "cpu_utilization": 0.23402241885481817,
+        "ops": 2000,
+        "proc_io": {
+          "bytes_passed_to_write_syscalls": 0,
+          "bytes_requested_by_read_syscalls": 462,
+          "device_read_bytes": 8842936320,
+          "device_read_bytes_per_op": 4421468.16,
+          "device_write_bytes": 0,
+          "device_write_bytes_per_op": 0.0,
+          "read_syscalls": 10,
+          "read_syscalls_per_op": 0.005,
+          "write_syscalls": 0,
+          "write_syscalls_per_op": 0.0
+        },
+        "wall_secs": 117.040068785
+      },
+      "latency_us": {
+        "mean": 58519.06316100001,
+        "p50": 58456.670000000006,
+        "p95": 80450.981,
+        "p99": 91806.6,
+        "p999": 104069.97499999999
+      }
+    },
+    "exact_baseline": {
+      "cache": {
+        "buffer_bytes_at_end": 2560622592,
+        "evictions": 0,
+        "hit_ratio": null,
+        "hits": 0,
+        "io_wait_fraction": 0.0,
+        "mean_prefetch_batch": null,
+        "misses": 0,
+        "pages_read": 0,
+        "pages_read_per_op": 0.0,
+        "pages_written": 0,
+        "prefetch_batches": 0,
+        "prefetched_pages": 0,
+        "read_wait_secs": 0.0,
+        "resident_bytes_at_end": 2560000000,
+        "resident_pages_at_end": 625000,
+        "write_ios": 0,
+        "write_wait_secs": 0.0
+      },
+      "cpu_secs": 0.0,
+      "cpu_utilization": null,
+      "ops": 0,
+      "proc_io": {
+        "bytes_passed_to_write_syscalls": 0,
+        "bytes_requested_by_read_syscalls": 454,
+        "device_read_bytes": 0,
+        "device_read_bytes_per_op": 0.0,
+        "device_write_bytes": 0,
+        "device_write_bytes_per_op": 0.0,
+        "read_syscalls": 10,
+        "read_syscalls_per_op": 10.0,
+        "write_syscalls": 0,
+        "write_syscalls_per_op": 0.0
+      },
+      "wall_secs": 0.001973645
+    },
+    "reload": {
+      "cache": {
+        "buffer_bytes_at_end": 2560622592,
+        "evictions": 0,
+        "hit_ratio": 1.0,
+        "hits": 20000000,
+        "io_wait_fraction": 0.14922527665160562,
+        "mean_prefetch_batch": 8.0,
+        "misses": 0,
+        "pages_read": 625000,
+        "pages_read_per_op": 0.03125,
+        "pages_written": 0,
+        "prefetch_batches": 78125,
+        "prefetched_pages": 625000,
+        "read_wait_secs": 1.984212,
+        "resident_bytes_at_end": 2560000000,
+        "resident_pages_at_end": 625000,
+        "write_ios": 0,
+        "write_wait_secs": 0.0
+      },
+      "cpu_secs": 12.99,
+      "cpu_utilization": 0.9769300577278823,
+      "ops": 20000000,
+      "proc_io": {
+        "bytes_passed_to_write_syscalls": 0,
+        "bytes_requested_by_read_syscalls": 228890199,
+        "device_read_bytes": 2531487744,
+        "device_read_bytes_per_op": 126.5743872,
+        "device_write_bytes": 0,
+        "device_write_bytes_per_op": 0.0,
+        "read_syscalls": 22,
+        "read_syscalls_per_op": 1.1e-6,
+        "write_syscalls": 0,
+        "write_syscalls_per_op": 0.0
+      },
+      "wall_secs": 13.296755379
+    },
+    "storage": {
+      "backend": "io-uring",
+      "env": {
+        "RISKANN_CACHE_MB": "3853",
+        "RISKANN_CACHE_PAGE_BYTES": null,
+        "RISKANN_URING_BATCH_SIZE": null,
+        "RISKANN_URING_QUEUE_DEPTH": null
+      },
+      "kernel_page_cache_bypassed": false,
+      "work_dir_filesystem": {
+        "mount_point": "/",
+        "options": "rw,noatime,rw,compress=zstd:4,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/@",
+        "source": "/dev/nvme0n1p3",
+        "type": "btrfs"
+      }
+    }
+  },
+  "k": 10,
+  "kept_index": "/home/xeo/.work/riskann-work/suite-bigann-20M",
+  "label": "20M_io-uring_8G_r1",
+  "machine": {
+    "arch": "x86_64",
+    "build_profile": "release",
+    "cpu_model": "AMD Ryzen 7 7435HS",
+    "logical_cpus": 16,
+    "mem_total_kb": 24262500,
+    "os": "linux",
+    "riskann_version": "1.0.0"
+  },
+  "notes": "Latency measured around engine search calls. Recall@K = |ANN ∩ true top-K| / min(K, n) (see dataset.recall_rule). Per-ef I/O covers the measured pass only (after warm-up). With a dataset file, build device reads include reading the file (source_read_bytes). See iostat.rs for I/O counter definitions.",
+  "peak_rss_kb": 7059160,
+  "reload_ms": 13296.755259,
+  "reload_results_identical": true,
+  "source_read_bytes": 2560000008,
+  "sweep": [
+    {
+      "avg_distance_computations": 733.5865,
+      "avg_expanded_nodes": 25.7565,
+      "avg_visited_nodes": 733.5865,
+      "ef_search": 16,
+      "io": {
+        "cache": {
+          "buffer_bytes_at_end": 4041211904,
+          "evictions": 12310,
+          "hit_ratio": 0.9918943086325942,
+          "hits": 1506376,
+          "io_wait_fraction": 0.7027845918654922,
+          "mean_prefetch_batch": null,
+          "misses": 12310,
+          "pages_read": 12310,
+          "pages_read_per_op": 6.155,
+          "pages_written": 0,
+          "prefetch_batches": 0,
+          "prefetched_pages": 0,
+          "read_wait_secs": 2.05534,
+          "resident_bytes_at_end": 4040163328,
+          "resident_pages_at_end": 986368,
+          "write_ios": 0,
+          "write_wait_secs": 0.0
+        },
+        "cpu_secs": 1.06,
+        "cpu_utilization": 0.3624469272127345,
+        "ops": 2000,
+        "proc_io": {
+          "bytes_passed_to_write_syscalls": 0,
+          "bytes_requested_by_read_syscalls": 457,
+          "device_read_bytes": 51060736,
+          "device_read_bytes_per_op": 25530.368,
+          "device_write_bytes": 0,
+          "device_write_bytes_per_op": 0.0,
+          "read_syscalls": 10,
+          "read_syscalls_per_op": 0.005,
+          "write_syscalls": 0,
+          "write_syscalls_per_op": 0.0
+        },
+        "wall_secs": 2.9245661099999998
+      },
+      "latency_us": {
+        "mean": 1460.3249899999973,
+        "p50": 476.25899999999996,
+        "p95": 4315.0560000000005,
+        "p99": 5510.777,
+        "p999": 6639.044
+      },
+      "qps_concurrent": 7524.450145820646,
+      "qps_single_thread": 684.7790778407494,
+      "recall_at_k": 0.6678000000000001,
+      "recall_at_k_strict": 0.6677000000000001
+    },
+    {
+      "avg_distance_computations": 1074.106,
+      "avg_expanded_nodes": 41.3625,
+      "avg_visited_nodes": 1074.106,
+      "ef_search": 32,
+      "io": {
+        "cache": {
+          "buffer_bytes_at_end": 4041211904,
+          "evictions": 1182471,
+          "hit_ratio": 0.9683957906476068,
+          "hits": 2160430,
+          "io_wait_fraction": 0.9612596511476044,
+          "mean_prefetch_batch": 14.460998257341275,
+          "misses": 70507,
+          "pages_read": 1182471,
+          "pages_read_per_op": 591.2355,
+          "pages_written": 0,
+          "prefetch_batches": 76894,
+          "prefetched_pages": 1111964,
+          "read_wait_secs": 68.161133,
+          "resident_bytes_at_end": 4040163328,
+          "resident_pages_at_end": 986368,
+          "write_ios": 0,
+          "write_wait_secs": 0.0
+        },
+        "cpu_secs": 16.39,
+        "cpu_utilization": 0.23114412846261276,
+        "ops": 2000,
+        "proc_io": {
+          "bytes_passed_to_write_syscalls": 0,
+          "bytes_requested_by_read_syscalls": 457,
+          "device_read_bytes": 5130092544,
+          "device_read_bytes_per_op": 2565046.272,
+          "device_write_bytes": 0,
+          "device_write_bytes_per_op": 0.0,
+          "read_syscalls": 10,
+          "read_syscalls_per_op": 0.005,
+          "write_syscalls": 0,
+          "write_syscalls_per_op": 0.0
+        },
+        "wall_secs": 70.908139043
+      },
+      "latency_us": {
+        "mean": 35450.562849500006,
+        "p50": 34896.728,
+        "p95": 50806.438,
+        "p99": 58557.407999999996,
+        "p999": 77417.868
+      },
+      "qps_concurrent": 119.03937659112763,
+      "qps_single_thread": 28.208296839893585,
+      "recall_at_k": 0.7722500000000031,
+      "recall_at_k_strict": 0.772100000000003
+    },
+    {
+      "avg_distance_computations": 1691.1715,
+      "avg_expanded_nodes": 72.3845,
+      "avg_visited_nodes": 1691.1715,
+      "ef_search": 64,
+      "io": {
+        "cache": {
+          "buffer_bytes_at_end": 4043309056,
+          "evictions": 1823021,
+          "hit_ratio": 0.9632906468521555,
+          "hits": 3397634,
+          "io_wait_fraction": 0.9622245856602709,
+          "mean_prefetch_batch": 12.194026626728974,
+          "misses": 129478,
+          "pages_read": 1823021,
+          "pages_read_per_op": 911.5105,
+          "pages_written": 0,
+          "prefetch_batches": 138883,
+          "prefetched_pages": 1693543,
+          "read_wait_secs": 108.103644,
+          "resident_bytes_at_end": 4040163328,
+          "resident_pages_at_end": 986368,
+          "write_ios": 0,
+          "write_wait_secs": 0.0
+        },
+        "cpu_secs": 25.5,
+        "cpu_utilization": 0.22697409658398662,
+        "ops": 2000,
+        "proc_io": {
+          "bytes_passed_to_write_syscalls": 0,
+          "bytes_requested_by_read_syscalls": 458,
+          "device_read_bytes": 7884120064,
+          "device_read_bytes_per_op": 3942060.032,
+          "device_write_bytes": 0,
+          "device_write_bytes_per_op": 0.0,
+          "read_syscalls": 10,
+          "read_syscalls_per_op": 0.005,
+          "write_syscalls": 0,
+          "write_syscalls_per_op": 0.0
+        },
+        "wall_secs": 112.34762197
+      },
+      "latency_us": {
+        "mean": 56169.84795550006,
+        "p50": 56587.411,
+        "p95": 73393.64600000001,
+        "p99": 85254.35800000001,
+        "p999": 99011.25
+      },
+      "qps_concurrent": 76.86353741298939,
+      "qps_single_thread": 17.803145929685247,
+      "recall_at_k": 0.8548000000000038,
+      "recall_at_k_strict": 0.8547000000000037
+    },
+    {
+      "avg_distance_computations": 2832.9885,
+      "avg_expanded_nodes": 135.55,
+      "avg_visited_nodes": 2832.9885,
+      "ef_search": 128,
+      "io": {
+        "cache": {
+          "buffer_bytes_at_end": 4043309056,
+          "evictions": 3251582,
+          "hit_ratio": 0.9586294737292442,
+          "hits": 5691457,
+          "io_wait_fraction": 0.9646041475000423,
+          "mean_prefetch_batch": 11.371144316247399,
+          "misses": 245620,
+          "pages_read": 3251582,
+          "pages_read_per_op": 1625.791,
+          "pages_written": 0,
+          "prefetch_batches": 264350,
+          "prefetched_pages": 3005962,
+          "read_wait_secs": 196.289303,
+          "resident_bytes_at_end": 4040163328,
+          "resident_pages_at_end": 986368,
+          "write_ios": 0,
+          "write_wait_secs": 0.0
+        },
+        "cpu_secs": 45.45,
+        "cpu_utilization": 0.2233502174281852,
+        "ops": 2000,
+        "proc_io": {
+          "bytes_passed_to_write_syscalls": 0,
+          "bytes_requested_by_read_syscalls": 458,
+          "device_read_bytes": 14040883200,
+          "device_read_bytes_per_op": 7020441.6,
+          "device_write_bytes": 0,
+          "device_write_bytes_per_op": 0.0,
+          "read_syscalls": 10,
+          "read_syscalls_per_op": 0.005,
+          "write_syscalls": 0,
+          "write_syscalls_per_op": 0.0
+        },
+        "wall_secs": 203.492078599
+      },
+      "latency_us": {
+        "mean": 101742.25617149987,
+        "p50": 103383.89300000001,
+        "p95": 130690.09100000001,
+        "p99": 139810.176,
+        "p999": 200369.082
+      },
+      "qps_concurrent": 42.92095897660579,
+      "qps_single_thread": 9.82875785960918,
+      "recall_at_k": 0.9130500000000045,
+      "recall_at_k_strict": 0.9130000000000046
+    },
+    {
+      "avg_distance_computations": 4905.068,
+      "avg_expanded_nodes": 262.966,
+      "avg_visited_nodes": 4905.068,
+      "ef_search": 256,
+      "io": {
+        "cache": {
+          "buffer_bytes_at_end": 4043309056,
+          "evictions": 5861879,
+          "hit_ratio": 0.9537793288511647,
+          "hits": 9858328,
+          "io_wait_fraction": 0.9658012628670257,
+          "mean_prefetch_batch": 10.452588909747798,
+          "misses": 477740,
+          "pages_read": 5861879,
+          "pages_read_per_op": 2930.9395,
+          "pages_written": 0,
+          "prefetch_batches": 515101,
+          "prefetched_pages": 5384139,
+          "read_wait_secs": 355.15773,
+          "resident_bytes_at_end": 4040163328,
+          "resident_pages_at_end": 986368,
+          "write_ios": 0,
+          "write_wait_secs": 0.0
+        },
+        "cpu_secs": 81.64,
+        "cpu_utilization": 0.22200844424944371,
+        "ops": 2000,
+        "proc_io": {
+          "bytes_passed_to_write_syscalls": 0,
+          "bytes_requested_by_read_syscalls": 460,
+          "device_read_bytes": 25298980864,
+          "device_read_bytes_per_op": 12649490.432,
+          "device_write_bytes": 0,
+          "device_write_bytes_per_op": 0.0,
+          "read_syscalls": 10,
+          "read_syscalls_per_op": 0.005,
+          "write_syscalls": 0,
+          "write_syscalls_per_op": 0.0
+        },
+        "wall_secs": 367.7337602
+      },
+      "latency_us": {
+        "mean": 183863.11812599972,
+        "p50": 186430.471,
+        "p95": 236831.211,
+        "p99": 250065.429,
+        "p999": 335844.897
+      },
+      "qps_concurrent": 24.11015573547045,
+      "qps_single_thread": 5.43882867968501,
+      "recall_at_k": 0.9508000000000044,
+      "recall_at_k_strict": 0.9507500000000044
+    }
+  ],
+  "threads": 16,
+  "warmup_passes": 1
+}

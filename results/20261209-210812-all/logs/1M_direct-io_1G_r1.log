@@ -1,0 +1,22 @@
+[1M_direct-io_1G_r1] reusing index /home/xeo/.work/riskann-work/suite-bigann-1M (built with "io-uring+direct-io")
+warning: STATX_DIOALIGN unavailable; assuming 4096-byte memory and offset alignment
+[1M_direct-io_1G_r1] ef=32   recall@10=0.8857 p50=12100.8us p99=23701.4us
+[1M_direct-io_1G_r1] ef=64   recall@10=0.9402 p50=21518.9us p99=33912.2us
+[1M_direct-io_1G_r1] cold search ef=64: p50=21977.7us p99=178913.1us | 32.76s | CPU 14% of a core (0.1 cores) | device read 804.7 MiB (824.0 KiB/query), write 0 B | cache hit 97.8% | 206.0 page reads/query | prefetch batch 3.6 | I/O wait 95% of wall
+
+### 1M_direct-io_1G_r1 — n=1000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=1000 backend=direct-io build_threads=16
+build reused (kept index) | disk 619.8 MiB | reload 1954.0 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 0.8857 | 12100.8 | 18928.4 | 23701.4 | 82 | 896.5 | 896.5 | 302.3 KiB | 75.6 | 97.6% |
+| 64 | 0.9402 | 21518.9 | 30560.8 | 33912.2 | 47 | 1426.3 | 1426.3 | 532.5 KiB | 133.1 | 97.3% |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       1.95s | CPU 46% of a core (0.5 cores) | device read 122.1 MiB (128 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 70% of wall
+- cold search:  ef=64 p50 21977.7 us, p99 178913.1 us | 32.76s | CPU 14% of a core (0.1 cores) | device read 804.7 MiB (824.0 KiB/query), write 0 B | cache hit 97.8% | 206.0 page reads/query | prefetch batch 3.6 | I/O wait 95% of wall
+
+[1M_direct-io_1G_r1] wrote results/20261209-210812-all/bench/1M_direct-io_1G_r1.json
+bench-env: 124.8 s, cgroup peak 739 MiB, own I/O read 3807.8 MiB write 0.0 MiB, foreign read 2.2 MiB write 21.9 MiB (0.19 MiB/s)
+bench-env: wrote results/20261209-210812-all/env/env-1M_direct-io_1G_r1-20261209T211156.json

@@ -1,0 +1,28 @@
+[20M_direct-io_8G_r1] reusing index /home/xeo/.work/riskann-work/suite-bigann-20M (built with "io-uring+direct-io")
+warning: STATX_DIOALIGN unavailable; assuming 4096-byte memory and offset alignment
+[20M_direct-io_8G_r1] ef=16   recall@10=0.6678 p50=480.0us p99=5386.5us
+[20M_direct-io_8G_r1] ef=32   recall@10=0.7723 p50=95703.3us p99=167558.3us
+[20M_direct-io_8G_r1] ef=64   recall@10=0.8548 p50=152147.7us p99=234972.0us
+[20M_direct-io_8G_r1] ef=128  recall@10=0.9131 p50=273330.9us p99=384781.1us
+[20M_direct-io_8G_r1] ef=256  recall@10=0.9508 p50=492511.9us p99=702171.5us
+[20M_direct-io_8G_r1] cold search ef=64: p50=164959.6us p99=296254.5us | 336.21s | CPU 8% of a core (0.1 cores) | device read 7.8 GiB (4.0 MiB/query), write 0 B | cache hit 97.3% | 1023.1 page reads/query | prefetch batch 14.0 | I/O wait 98% of wall
+
+### 20M_direct-io_8G_r1 — n=20000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=2000 backend=direct-io build_threads=16
+build reused (kept index) | disk 12425.3 MiB | reload 35424.4 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 0.6678 | 480.0 | 4169.6 | 5386.5 | 697 | 733.6 | 733.6 | 24.6 KiB | 6.2 | 99.2% |
+| 32 | 0.7723 | 95703.3 | 141362.5 | 167558.3 | 10 | 1074.1 | 1074.1 | 2.3 MiB | 591.2 | 96.8% |
+| 64 | 0.8548 | 152147.7 | 201922.8 | 234972.0 | 7 | 1691.2 | 1691.2 | 3.6 MiB | 911.5 | 96.3% |
+| 128 | 0.9131 | 273330.9 | 359933.4 | 384781.1 | 4 | 2833.0 | 2833.0 | 6.4 MiB | 1625.8 | 95.9% |
+| 256 | 0.9508 | 492511.9 | 656683.0 | 702171.5 | 2 | 4905.1 | 4905.1 | 11.4 MiB | 2931.0 | 95.4% |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       35.42s | CPU 43% of a core (0.4 cores) | device read 2.4 GiB (128 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 68% of wall
+- cold search:  ef=64 p50 164959.6 us, p99 296254.5 us | 336.21s | CPU 8% of a core (0.1 cores) | device read 7.8 GiB (4.0 MiB/query), write 0 B | cache hit 97.3% | 1023.1 page reads/query | prefetch batch 14.0 | I/O wait 98% of wall
+
+[20M_direct-io_8G_r1] wrote results/20261209-215227-all/bench/20M_direct-io_8G_r1.json
+bench-env: 4663.7 s, cgroup peak 6889 MiB, own I/O read 156964.1 MiB write 0.0 MiB, foreign read 0.3 MiB write 44.3 MiB (0.01 MiB/s)
+bench-env: wrote results/20261209-215227-all/env/env-20M_direct-io_8G_r1-20261210T041959.json

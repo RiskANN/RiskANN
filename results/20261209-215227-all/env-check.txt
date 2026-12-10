@@ -1,0 +1,9 @@
+CPU        AMD Ryzen 7 7435HS, 16 logical CPUs
+governor   powersave, EPP balance_performance, boost 1
+AC power   1
+swap       1 device(s); runs set memory.swap.max=0
+device     nvme0n1 (Micron MTFDKCD512QFM-1BD1AABLA), scheduler [none] mq-deadline kyber bfq 
+work dir   /home/xeo/.work/riskann-work [---------------------m] on btrfs rw,noatime,compress=zstd:4,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/@
+bench-env: EPP is not 'performance': clock speed varies with load (see AGENTS.md, bench environment)
+traffic    over 5s: read 0.00 MiB/s, write 0.44 MiB/s, device busy 0.7 %
+top writers among your processes (bytes dirtied in 5s):

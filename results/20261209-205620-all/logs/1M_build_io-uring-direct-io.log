@@ -1,0 +1,6 @@
+[1M_build_io-uring-direct-io] reusing index /home/xeo/.work/riskann-work/suite-bigann-1M (built with "io-uring+direct-io")
+warning: STATX_DIOALIGN unavailable; assuming 4096-byte memory and offset alignment
+[1M_build_io-uring-direct-io] exact search vs published ground truth on 20 queries: recall@10 1.0000 (checks the reader and the metric)
+[1M_build_io-uring-direct-io] build only: kept index checked | index 619.8 MiB | wrote results/20261209-205620-all/bench/1M_build_io-uring-direct-io.json
+bench-env: 9.5 s, cgroup peak 864 MiB, own I/O read 610.4 MiB write 0.0 MiB, foreign read 0.0 MiB write 4.0 MiB (0.42 MiB/s)
+bench-env: wrote results/20261209-205620-all/env/env-1M_build_io-uring-direct-io-20261209T205634.json

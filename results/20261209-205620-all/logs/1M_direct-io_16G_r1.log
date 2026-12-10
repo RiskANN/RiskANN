@@ -1,0 +1,22 @@
+[1M_direct-io_16G_r1] reusing index /home/xeo/.work/riskann-work/suite-bigann-1M (built with "io-uring+direct-io")
+warning: STATX_DIOALIGN unavailable; assuming 4096-byte memory and offset alignment
+[1M_direct-io_16G_r1] ef=32   recall@10=0.8857 p50=483.1us p99=773.0us
+[1M_direct-io_16G_r1] ef=64   recall@10=0.9402 p50=827.2us p99=1213.3us
+[1M_direct-io_16G_r1] cold search ef=64: p50=3323.7us p99=180423.5us | 20.40s | CPU 16% of a core (0.2 cores) | device read 487.4 MiB (499.1 KiB/query), write 0 B | cache hit 100.0% | 124.8 page reads/query | prefetch batch 5.0 | I/O wait 93% of wall
+
+### 1M_direct-io_16G_r1 — n=1000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=1000 backend=direct-io build_threads=16
+build reused (kept index) | disk 619.8 MiB | reload 1962.9 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 0.8857 | 483.1 | 647.1 | 773.0 | 2073 | 896.5 | 896.5 | 0 B | 0.0 | 100.0% |
+| 64 | 0.9402 | 827.2 | 1076.8 | 1213.3 | 1234 | 1426.3 | 1426.3 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       1.96s | CPU 46% of a core (0.5 cores) | device read 122.1 MiB (128 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 69% of wall
+- cold search:  ef=64 p50 3323.7 us, p99 180423.5 us | 20.40s | CPU 16% of a core (0.2 cores) | device read 487.4 MiB (499.1 KiB/query), write 0 B | cache hit 100.0% | 124.8 page reads/query | prefetch batch 5.0 | I/O wait 93% of wall
+
+[1M_direct-io_16G_r1] wrote results/20261209-205620-all/bench/1M_direct-io_16G_r1.json
+bench-env: 49.1 s, cgroup peak 864 MiB, own I/O read 1218.9 MiB write 0.0 MiB, foreign read 0.1 MiB write 10.3 MiB (0.21 MiB/s)
+bench-env: wrote results/20261209-205620-all/env/env-1M_direct-io_16G_r1-20261209T205709.json

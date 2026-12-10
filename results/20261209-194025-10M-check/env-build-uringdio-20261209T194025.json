@@ -1,0 +1,27 @@
+{
+  "label": "build-uringdio",
+  "command": "target/uring-dio/release/riskann-bench run --base /home/xeo/.work/riskann-data/bigann/base.1B.u8bin.first10M --query-file /home/xeo/.work/riskann-data/bigann/query.public.10K.u8bin --gt /home/xeo/.work/riskann-data/bigann/bigann-10M --exact-queries 20 --ef 16,32,64,128 --cache-mb 8192 --index /home/xeo/.work/riskann-work/bigann-10M --work-dir /home/xeo/.work/riskann-work --out /home/xeo/.work/RiskANN/bench_results/bigann-10M-check --label bigann10M-uringdio",
+  "started": "20261209T194025",
+  "wall_secs": 4422.882,
+  "exit_code": 0,
+  "cgroup": {
+    "memory_max_bytes": 23622320128,
+    "memory_swap_max": "0",
+    "memory_peak_bytes": 8696446976,
+    "memory_events": {"max": 0, "high": 0, "oom": 0, "oom_kill": 0},
+    "cpu_usage_secs": 44105.169,
+    "io": {"read_bytes": 8649547776, "write_bytes": 7790383104, "read_ios": 1882124, "write_ios": 59530}
+  },
+  "device": {
+    "name": "nvme0n1",
+    "read_bytes": 88760655872, "write_bytes": 25372258304, "read_ios": 18524888, "write_ios": 359747,
+    "busy_ms": 742676,
+    "utilization": 0.1679
+  },
+  "foreign": {
+    "read_bytes": 80111108096, "write_bytes": 17581875200,
+    "mib_per_sec": 21.065
+  },
+  "samples_csv": "build-uringdio-20261209T194025.csv",
+  "environment": { "kernel": "7.3.7-gentoo-dist", "cpu_model": "AMD Ryzen 7 7435HS", "governor": "powersave", "energy_performance_preference": "power", "boost": "1", "ac_online": "1", "swap_devices": 1, "io_scheduler": "[none] mq-deadline kyber bfq ", "device_model": "Micron MTFDKCD512QFM-1BD1AABLA", "work_dir": "/home/xeo/.work/riskann-work", "work_dir_mount_options": "rw,noatime,compress=zstd:4,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/@", "work_dir_attrs": "---------------------m", "cpus_pinned": "none" }
+}

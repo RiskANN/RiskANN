@@ -1,0 +1,22 @@
+[1M_io-uring-direct-io_16G_r1] reusing index /home/xeo/.work/riskann-work/suite-bigann-1M (built with "io-uring+direct-io")
+warning: STATX_DIOALIGN unavailable; assuming 4096-byte memory and offset alignment
+[1M_io-uring-direct-io_16G_r1] ef=32   recall@10=0.8857 p50=485.8us p99=786.6us
+[1M_io-uring-direct-io_16G_r1] ef=64   recall@10=0.9402 p50=846.4us p99=1204.3us
+[1M_io-uring-direct-io_16G_r1] cold search ef=64: p50=3140.8us p99=56082.9us | 8.65s | CPU 30% of a core (0.3 cores) | device read 487.4 MiB (499.1 KiB/query), write 0 B | cache hit 100.0% | 124.8 page reads/query | prefetch batch 5.0 | I/O wait 86% of wall
+
+### 1M_io-uring-direct-io_16G_r1 — n=1000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=1000 backend=io-uring+direct-io build_threads=16
+build reused (kept index) | disk 619.8 MiB | reload 1360.2 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 0.8857 | 485.8 | 670.2 | 786.6 | 2055 | 896.5 | 896.5 | 0 B | 0.0 | 100.0% |
+| 64 | 0.9402 | 846.4 | 1103.0 | 1204.3 | 1210 | 1426.3 | 1426.3 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       1.36s | CPU 59% of a core (0.6 cores) | device read 122.1 MiB (128 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 57% of wall
+- cold search:  ef=64 p50 3140.8 us, p99 56082.9 us | 8.65s | CPU 30% of a core (0.3 cores) | device read 487.4 MiB (499.1 KiB/query), write 0 B | cache hit 100.0% | 124.8 page reads/query | prefetch batch 5.0 | I/O wait 86% of wall
+
+[1M_io-uring-direct-io_16G_r1] wrote results/20261209-205620-all/bench/1M_io-uring-direct-io_16G_r1.json
+bench-env: 24.4 s, cgroup peak 865 MiB, own I/O read 1218.9 MiB write 0.0 MiB, foreign read 0.1 MiB write 7.8 MiB (0.32 MiB/s)
+bench-env: wrote results/20261209-205620-all/env/env-1M_io-uring-direct-io_16G_r1-20261209T205812.json

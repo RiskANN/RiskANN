@@ -1,0 +1,22 @@
+suite: all
+date: 2026-12-09T21:52:27+05:30
+git: 8008fd8 
+kernel: 7.3.7-gentoo-dist
+SIZES: 20M 50M
+BACKENDS: mmap buffered direct-io io-uring io-uring-direct-io
+BUILD_BACKEND: io-uring-direct-io
+BUDGETS: 16G 8G
+BUILD_MEM: 22G
+RUNS: 3
+QUERIES: 2000
+EF: 16,32,64,128,256
+K: 10
+THREADS: 16
+WARMUP: 1
+EXACT_QUERIES: 10
+R: 32
+KEEP_INDEXES: fit
+BUILD_THREADS: 0
+BASE: /home/xeo/.work/riskann-data/bigann/base.1B.u8bin.first100M
+QUERY_FILE: /home/xeo/.work/riskann-data/bigann/query.public.10K.u8bin
+WORK: /home/xeo/.work/riskann-work

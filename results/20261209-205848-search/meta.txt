@@ -1,0 +1,22 @@
+suite: search
+date: 2026-12-09T20:58:48+05:30
+git: c7dbe81 (working tree has changes)
+kernel: 7.3.7-gentoo-dist
+SIZES: 1M
+BACKENDS: mmap io-uring-direct-io
+BUILD_BACKEND: io-uring-direct-io
+BUDGETS: 1G
+BUILD_MEM: 22G
+RUNS: 1
+QUERIES: 1000
+EF: 32
+K: 10
+THREADS: 4
+WARMUP: 1
+EXACT_QUERIES: 10
+R: 32
+KEEP_INDEXES: fit
+BUILD_THREADS: 0
+BASE: /home/xeo/.work/riskann-data/bigann/base.1B.u8bin.first100M
+QUERY_FILE: /home/xeo/.work/riskann-data/bigann/query.public.10K.u8bin
+WORK: /home/xeo/.work/riskann-work

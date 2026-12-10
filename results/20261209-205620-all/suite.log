@@ -1,0 +1,17 @@
+[suite 20:56:27] results in results/20261209-205620-all
+[suite 20:56:34] start 1M_build_io-uring-direct-io (backend io-uring-direct-io, memory 22G)
+[suite 20:56:44] done 1M_build_io-uring-direct-io in 10 s
+[suite 20:56:45] start 1M_mmap_16G_r1 (backend mmap, memory 16G)
+[suite 20:56:51] done 1M_mmap_16G_r1 in 6 s
+[suite 20:56:51] start 1M_buffered_16G_r1 (backend buffered, memory 16G)
+[suite 20:57:09] done 1M_buffered_16G_r1 in 18 s
+[suite 20:57:09] start 1M_direct-io_16G_r1 (backend direct-io, memory 16G)
+[suite 20:57:59] done 1M_direct-io_16G_r1 in 50 s
+[suite 20:57:59] start 1M_io-uring_16G_r1 (backend io-uring, memory 16G)
+[suite 20:58:12] done 1M_io-uring_16G_r1 in 13 s
+[suite 20:58:12] start 1M_io-uring-direct-io_16G_r1 (backend io-uring-direct-io, memory 16G)
+[suite 20:58:37] done 1M_io-uring-direct-io_16G_r1 in 25 s
+[suite 20:58:37] SKIP 1M under 1024 MiB: the engine needs ~533 MiB for ids and fixed overhead alone (210 B per vector, open item 4)
+[suite 20:58:37] skipped (not enough memory): 1M_1G (memory) 
+[suite 20:58:37] report: results/20261209-205620-all/report.md
+[suite 20:58:37] all runs finished

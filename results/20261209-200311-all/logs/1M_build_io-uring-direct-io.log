@@ -1,0 +1,54 @@
+[1M_build_io-uring-direct-io] building index (bulk)
+warning: STATX_DIOALIGN unavailable; assuming 4096-byte memory and offset alignment
+[1M_build_io-uring-direct-io] 0:00:10 build: loading vectors 917505/1000000 (91.8 %) | peak RSS 785 MiB
+[1M_build_io-uring-direct-io] 0:00:20 build: choosing entry points (full scans of the vectors) | peak RSS 864 MiB
+[1M_build_io-uring-direct-io] 0:00:30 build: choosing entry points (full scans of the vectors) | peak RSS 864 MiB
+[1M_build_io-uring-direct-io] 0:00:40 build: linking 52831/1000000 (5.3 %), 0 nodes/s, ETA n/a | peak RSS 892 MiB
+[1M_build_io-uring-direct-io] 0:00:50 build: linking 92831/1000000 (9.3 %), 3994 nodes/s, ETA 0:03:47 | peak RSS 904 MiB
+[1M_build_io-uring-direct-io] 0:01:00 build: linking 132831/1000000 (13.3 %), 3994 nodes/s, ETA 0:03:37 | peak RSS 910 MiB
+[1M_build_io-uring-direct-io] 0:01:10 build: linking 152831/1000000 (15.3 %), 3329 nodes/s, ETA 0:04:14 | peak RSS 918 MiB
+[1M_build_io-uring-direct-io] 0:01:20 build: linking 192831/1000000 (19.3 %), 3495 nodes/s, ETA 0:03:50 | peak RSS 920 MiB
+[1M_build_io-uring-direct-io] 0:01:30 build: linking 212831/1000000 (21.3 %), 3195 nodes/s, ETA 0:04:06 | peak RSS 926 MiB
+[1M_build_io-uring-direct-io] 0:01:40 build: linking 252831/1000000 (25.3 %), 3328 nodes/s, ETA 0:03:44 | peak RSS 927 MiB
+[1M_build_io-uring-direct-io] 0:01:50 build: linking 272831/1000000 (27.3 %), 3138 nodes/s, ETA 0:03:51 | peak RSS 927 MiB
+[1M_build_io-uring-direct-io] 0:02:00 build: linking 312831/1000000 (31.3 %), 3245 nodes/s, ETA 0:03:31 | peak RSS 931 MiB
+[1M_build_io-uring-direct-io] 0:02:10 build: linking 332831/1000000 (33.3 %), 3106 nodes/s, ETA 0:03:34 | peak RSS 931 MiB
+[1M_build_io-uring-direct-io] 0:02:20 build: linking 352831/1000000 (35.3 %), 2995 nodes/s, ETA 0:03:36 | peak RSS 935 MiB
+[1M_build_io-uring-direct-io] 0:02:30 build: linking 372831/1000000 (37.3 %), 2904 nodes/s, ETA 0:03:35 | peak RSS 936 MiB
+[1M_build_io-uring-direct-io] 0:02:40 build: linking 392831/1000000 (39.3 %), 2829 nodes/s, ETA 0:03:34 | peak RSS 937 MiB
+[1M_build_io-uring-direct-io] 0:02:50 build: linking 412831/1000000 (41.3 %), 2765 nodes/s, ETA 0:03:32 | peak RSS 940 MiB
+[1M_build_io-uring-direct-io] 0:03:00 build: linking 452831/1000000 (45.3 %), 2852 nodes/s, ETA 0:03:11 | peak RSS 944 MiB
+[1M_build_io-uring-direct-io] 0:03:10 build: linking 472831/1000000 (47.3 %), 2795 nodes/s, ETA 0:03:08 | peak RSS 944 MiB
+[1M_build_io-uring-direct-io] 0:03:20 build: linking 492831/1000000 (49.3 %), 2745 nodes/s, ETA 0:03:04 | peak RSS 949 MiB
+[1M_build_io-uring-direct-io] 0:03:30 build: linking 512831/1000000 (51.3 %), 2701 nodes/s, ETA 0:03:00 | peak RSS 949 MiB
+[1M_build_io-uring-direct-io] 0:03:40 build: linking 532831/1000000 (53.3 %), 2662 nodes/s, ETA 0:02:55 | peak RSS 949 MiB
+[1M_build_io-uring-direct-io] 0:03:50 build: linking 552831/1000000 (55.3 %), 2627 nodes/s, ETA 0:02:50 | peak RSS 950 MiB
+[1M_build_io-uring-direct-io] 0:04:00 build: linking 572831/1000000 (57.3 %), 2596 nodes/s, ETA 0:02:44 | peak RSS 950 MiB
+[1M_build_io-uring-direct-io] 0:04:10 build: linking 592831/1000000 (59.3 %), 2567 nodes/s, ETA 0:02:38 | peak RSS 950 MiB
+[1M_build_io-uring-direct-io] 0:04:20 build: linking 612831/1000000 (61.3 %), 2541 nodes/s, ETA 0:02:32 | peak RSS 951 MiB
+[1M_build_io-uring-direct-io] 0:04:30 build: linking 632831/1000000 (63.3 %), 2517 nodes/s, ETA 0:02:25 | peak RSS 951 MiB
+[1M_build_io-uring-direct-io] 0:04:40 build: linking 652831/1000000 (65.3 %), 2496 nodes/s, ETA 0:02:19 | peak RSS 951 MiB
+[1M_build_io-uring-direct-io] 0:04:50 build: linking 672831/1000000 (67.3 %), 2476 nodes/s, ETA 0:02:12 | peak RSS 951 MiB
+[1M_build_io-uring-direct-io] 0:05:00 build: linking 692831/1000000 (69.3 %), 2457 nodes/s, ETA 0:02:05 | peak RSS 952 MiB
+[1M_build_io-uring-direct-io] 0:05:10 build: linking 712831/1000000 (71.3 %), 2440 nodes/s, ETA 0:01:57 | peak RSS 952 MiB
+[1M_build_io-uring-direct-io] 0:05:20 build: linking 732831/1000000 (73.3 %), 2424 nodes/s, ETA 0:01:50 | peak RSS 952 MiB
+[1M_build_io-uring-direct-io] 0:05:30 build: linking 752831/1000000 (75.3 %), 2410 nodes/s, ETA 0:01:42 | peak RSS 952 MiB
+[1M_build_io-uring-direct-io] 0:05:40 build: linking 772831/1000000 (77.3 %), 2396 nodes/s, ETA 0:01:34 | peak RSS 952 MiB
+[1M_build_io-uring-direct-io] 0:05:50 build: linking 792831/1000000 (79.3 %), 2383 nodes/s, ETA 0:01:26 | peak RSS 952 MiB
+[1M_build_io-uring-direct-io] 0:06:00 build: linking 812831/1000000 (81.3 %), 2371 nodes/s, ETA 0:01:18 | peak RSS 952 MiB
+[1M_build_io-uring-direct-io] 0:06:10 build: linking 832831/1000000 (83.3 %), 2360 nodes/s, ETA 0:01:10 | peak RSS 952 MiB
+[1M_build_io-uring-direct-io] 0:06:20 build: linking 852831/1000000 (85.3 %), 2349 nodes/s, ETA 0:01:02 | peak RSS 953 MiB
+[1M_build_io-uring-direct-io] 0:06:30 build: linking 872831/1000000 (87.3 %), 2339 nodes/s, ETA 0:00:54 | peak RSS 953 MiB
+[1M_build_io-uring-direct-io] 0:06:40 build: linking 892831/1000000 (89.3 %), 2329 nodes/s, ETA 0:00:46 | peak RSS 953 MiB
+[1M_build_io-uring-direct-io] 0:06:50 build: linking 912831/1000000 (91.3 %), 2320 nodes/s, ETA 0:00:37 | peak RSS 953 MiB
+[1M_build_io-uring-direct-io] 0:07:00 build: linking 932831/1000000 (93.3 %), 2312 nodes/s, ETA 0:00:29 | peak RSS 953 MiB
+[1M_build_io-uring-direct-io] 0:07:10 build: linking 932831/1000000 (93.3 %), 2253 nodes/s, ETA 0:00:29 | peak RSS 953 MiB
+[1M_build_io-uring-direct-io] 0:07:20 build: linking 952831/1000000 (95.3 %), 2246 nodes/s, ETA 0:00:20 | peak RSS 953 MiB
+[1M_build_io-uring-direct-io] 0:07:30 build: linking 972831/1000000 (97.3 %), 2240 nodes/s, ETA 0:00:12 | peak RSS 954 MiB
+[1M_build_io-uring-direct-io] built in 458.30s, avg degree 31.3
+[1M_build_io-uring-direct-io] build I/O: 458.30s | CPU 683% of a core (6.8 cores) | device read 223.0 MiB (234 B/insert), write 743.3 MiB | cache hit 100.0% | 0.2 page reads/insert | I/O wait 1% of wall
+[1M_build_io-uring-direct-io] dataset file read: 122.1 MiB (included in the build's device reads)
+[1M_build_io-uring-direct-io] exact search vs published ground truth on 20 queries: recall@10 1.0000 (checks the reader and the metric)
+[1M_build_io-uring-direct-io] build only: built in 0:07:38 | index 619.8 MiB | wrote results/20261209-200311-all/bench/1M_build_io-uring-direct-io.json
+bench-env: 465.3 s, cgroup peak 1040 MiB, own I/O read 223.1 MiB write 743.3 MiB, foreign read 89.1 MiB write 225.9 MiB (0.68 MiB/s)
+bench-env: wrote results/20261209-200311-all/env/env-1M_build_io-uring-direct-io-20261209T200329.json

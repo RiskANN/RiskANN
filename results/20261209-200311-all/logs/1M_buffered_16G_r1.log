@@ -1,0 +1,22 @@
+[1M_buffered_16G_r1] reusing index /home/xeo/.work/riskann-work/suite-bigann-1M (built with "io-uring+direct-io")
+[1M_buffered_16G_r1] ef=32   recall@10=0.8857 p50=1052.6us p99=1689.3us
+[1M_buffered_16G_r1] ef=64   recall@10=0.9402 p50=1843.9us p99=2598.1us
+[1M_buffered_16G_r1] cold search ef=64: p50=2129.8us p99=7069.7us | 2.44s | CPU 99% of a core (1.0 cores) | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 124.8 page reads/query | prefetch batch 5.0 | I/O wait 17% of wall
+
+### 1M_buffered_16G_r1 — n=1000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=1000 backend=buffered build_threads=16
+build reused (kept index) | disk 619.8 MiB | reload 1246.2 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 0.8857 | 1052.6 | 1400.5 | 1689.3 | 957 | 896.5 | 896.5 | 0 B | 0.0 | 100.0% |
+| 64 | 0.9402 | 1843.9 | 2339.6 | 2598.1 | 555 | 1426.3 | 1426.3 | 0 B | 0.0 | 100.0% |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       1.25s | CPU 99% of a core (1.0 cores) | device read 0 B (0 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 5% of wall
+- cold search:  ef=64 p50 2129.8 us, p99 7069.7 us | 2.44s | CPU 99% of a core (1.0 cores) | device read 0 B (0 B/query), write 0 B | cache hit 100.0% | 124.8 page reads/query | prefetch batch 5.0 | I/O wait 17% of wall
+
+[1M_buffered_16G_r1] wrote results/20261209-200311-all/bench/1M_buffered_16G_r1.json
+bench-env: 29.6 s, cgroup peak 1480 MiB, own I/O read 610.4 MiB write 0.0 MiB, foreign read 2.0 MiB write 31.0 MiB (1.11 MiB/s)
+bench-env: WARNING: foreign disk traffic above 1 MiB/s during the run; repeat it on a quiet machine
+bench-env: wrote results/20261209-200311-all/env/env-1M_buffered_16G_r1-20261209T201123.json

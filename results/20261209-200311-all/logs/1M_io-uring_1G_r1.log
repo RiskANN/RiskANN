@@ -1,0 +1,22 @@
+[1M_io-uring_1G_r1] reusing index /home/xeo/.work/riskann-work/suite-bigann-1M (built with "io-uring+direct-io")
+[1M_io-uring_1G_r1] ef=32   recall@10=0.8857 p50=12147.6us p99=26543.2us
+[1M_io-uring_1G_r1] ef=64   recall@10=0.9402 p50=29982.9us p99=97685.4us
+[1M_io-uring_1G_r1] cold search ef=64: p50=33513.0us p99=120850.7us | 42.79s | CPU 29% of a core (0.3 cores) | device read 1.8 GiB (1.8 MiB/query), write 0 B | cache hit 96.2% | 667.0 page reads/query | prefetch batch 9.2 | I/O wait 93% of wall
+
+### 1M_io-uring_1G_r1 — n=1000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=1000 backend=io-uring build_threads=16
+build reused (kept index) | disk 619.8 MiB | reload 1303.2 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 0.8857 | 12147.6 | 21199.7 | 26543.2 | 80 | 896.5 | 896.5 | 550.5 KiB | 378.1 | 96.6% |
+| 64 | 0.9402 | 29982.9 | 79822.0 | 97685.4 | 28 | 1426.3 | 1426.3 | 1.5 MiB | 648.2 | 96.0% |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       1.30s | CPU 97% of a core (1.0 cores) | device read 27.4 MiB (29 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 10% of wall
+- cold search:  ef=64 p50 33513.0 us, p99 120850.7 us | 42.79s | CPU 29% of a core (0.3 cores) | device read 1.8 GiB (1.8 MiB/query), write 0 B | cache hit 96.2% | 667.0 page reads/query | prefetch batch 9.2 | I/O wait 93% of wall
+
+[1M_io-uring_1G_r1] wrote results/20261209-200311-all/bench/1M_io-uring_1G_r1.json
+bench-env: 183.7 s, cgroup peak 1024 MiB, own I/O read 8388.4 MiB write 0.0 MiB, foreign read 0.3 MiB write 37.6 MiB (0.21 MiB/s)
+bench-env: memory limit reached 42289 times (reclaim under the limit)
+bench-env: wrote results/20261209-200311-all/env/env-1M_io-uring_1G_r1-20261209T203402.json

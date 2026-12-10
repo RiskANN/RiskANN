@@ -1,0 +1,231 @@
+[50M_build_io-uring-direct-io] building index (bulk)
+warning: STATX_DIOALIGN unavailable; assuming 4096-byte memory and offset alignment
+[50M_build_io-uring-direct-io] 0:01:00 build: loading vectors 17374833/50000000 (34.7 %) | peak RSS 13463 MiB
+[50M_build_io-uring-direct-io] 0:02:00 build: loading vectors 22955649/50000000 (45.9 %) | peak RSS 15526 MiB
+[50M_build_io-uring-direct-io] 0:03:00 build: loading vectors 24354113/50000000 (48.7 %) | peak RSS 15644 MiB
+[50M_build_io-uring-direct-io] 0:04:00 build: loading vectors 25519745/50000000 (51.0 %) | peak RSS 15743 MiB
+[50M_build_io-uring-direct-io] 0:05:00 build: loading vectors 27014017/50000000 (54.0 %) | peak RSS 15870 MiB
+[50M_build_io-uring-direct-io] 0:06:00 build: loading vectors 28438177/50000000 (56.9 %) | peak RSS 15990 MiB
+[50M_build_io-uring-direct-io] 0:07:00 build: loading vectors 30131457/50000000 (60.3 %) | peak RSS 18179 MiB
+[50M_build_io-uring-direct-io] 0:08:00 build: loading vectors 32084705/50000000 (64.2 %) | peak RSS 18179 MiB
+[50M_build_io-uring-direct-io] 0:09:00 build: loading vectors 33464129/50000000 (66.9 %) | peak RSS 18179 MiB
+[50M_build_io-uring-direct-io] 0:10:00 build: loading vectors 34749217/50000000 (69.5 %) | peak RSS 18179 MiB
+[50M_build_io-uring-direct-io] 0:11:00 build: loading vectors 36009633/50000000 (72.0 %) | peak RSS 18179 MiB
+[50M_build_io-uring-direct-io] 0:12:00 build: loading vectors 37347521/50000000 (74.7 %) | peak RSS 18179 MiB
+[50M_build_io-uring-direct-io] 0:13:00 build: loading vectors 38113729/50000000 (76.2 %) | peak RSS 18179 MiB
+[50M_build_io-uring-direct-io] 0:14:00 build: loading vectors 38828513/50000000 (77.7 %) | peak RSS 18179 MiB
+[50M_build_io-uring-direct-io] 0:15:00 build: loading vectors 39554049/50000000 (79.1 %) | peak RSS 18179 MiB
+[50M_build_io-uring-direct-io] 0:16:00 build: loading vectors 40480297/50000000 (81.0 %) | peak RSS 18179 MiB
+[50M_build_io-uring-direct-io] 0:17:00 build: loading vectors 41307969/50000000 (82.6 %) | peak RSS 18204 MiB
+[50M_build_io-uring-direct-io] 0:18:00 build: loading vectors 42149249/50000000 (84.3 %) | peak RSS 18275 MiB
+[50M_build_io-uring-direct-io] 0:19:00 build: loading vectors 42883841/50000000 (85.8 %) | peak RSS 18337 MiB
+[50M_build_io-uring-direct-io] 0:20:00 build: loading vectors 44726201/50000000 (89.5 %) | peak RSS 18493 MiB
+[50M_build_io-uring-direct-io] 0:21:00 build: loading vectors 46541569/50000000 (93.1 %) | peak RSS 18647 MiB
+[50M_build_io-uring-direct-io] 0:22:00 build: loading vectors 47872577/50000000 (95.7 %) | peak RSS 18759 MiB
+[50M_build_io-uring-direct-io] 0:23:00 build: loading vectors 48802145/50000000 (97.6 %) | peak RSS 18838 MiB
+[50M_build_io-uring-direct-io] 0:24:00 build: loading vectors 49671361/50000000 (99.3 %) | peak RSS 18912 MiB
+[50M_build_io-uring-direct-io] 0:25:00 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:26:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:27:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:28:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:29:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:30:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:31:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:32:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:33:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:34:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:35:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:36:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:37:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:38:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:39:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:40:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:41:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:42:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:43:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:44:01 build: choosing entry points (full scans of the vectors) | peak RSS 18939 MiB
+[50M_build_io-uring-direct-io] 0:45:01 build: choosing entry points (full scans of the vectors) | peak RSS 18979 MiB
+[50M_build_io-uring-direct-io] 0:46:01 build: choosing entry points (full scans of the vectors) | peak RSS 19022 MiB
+[50M_build_io-uring-direct-io] 0:47:01 build: choosing entry points (full scans of the vectors) | peak RSS 19063 MiB
+[50M_build_io-uring-direct-io] 0:48:01 build: choosing entry points (full scans of the vectors) | peak RSS 19105 MiB
+[50M_build_io-uring-direct-io] 0:49:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 0:50:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 0:51:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 0:52:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 0:53:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 0:54:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 0:55:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 0:56:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 0:57:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 0:58:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 0:59:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:00:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:01:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:02:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:03:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:04:01 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:05:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:06:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:07:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:08:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:09:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:10:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:11:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:12:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:13:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:14:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:15:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:16:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:17:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:18:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:19:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:20:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:21:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:22:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:23:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:24:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:25:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:26:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:27:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:28:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:29:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:30:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:31:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:32:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:33:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:34:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:35:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:36:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:37:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:38:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:39:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:40:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:41:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:42:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:43:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:44:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:45:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:46:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:47:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:48:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:49:02 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:50:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:51:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:52:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:53:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:54:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:55:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:56:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:57:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:58:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 1:59:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:00:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:01:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:02:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:03:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:04:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:05:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:06:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:07:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:08:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:09:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:10:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:11:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:12:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:13:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:14:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:15:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:16:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:17:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:18:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:19:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:20:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:21:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:22:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:23:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:24:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:25:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:26:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:27:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:28:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:29:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:30:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:31:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:32:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:33:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:34:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:35:03 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:36:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:37:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:38:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:39:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:40:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:41:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:42:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:43:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:44:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:45:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:46:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:47:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:48:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:49:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:50:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:51:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:52:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:53:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:54:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:55:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:56:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:57:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:58:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 2:59:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:00:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:01:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:02:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:03:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:04:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:05:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:06:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:07:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:08:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:09:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:10:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:11:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:12:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:13:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:14:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:15:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:16:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:17:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:18:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:19:04 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:20:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:21:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:22:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:23:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:24:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:25:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:26:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:27:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:28:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:29:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:30:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:31:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:32:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:33:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:34:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:35:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:36:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:37:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:38:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:39:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:40:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:41:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:42:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:43:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:44:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:45:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:46:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:47:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:48:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB
+[50M_build_io-uring-direct-io] 3:49:05 build: choosing entry points (full scans of the vectors) | peak RSS 19129 MiB

@@ -1,0 +1,22 @@
+[1M_buffered_1G_r1] reusing index /home/xeo/.work/riskann-work/suite-bigann-1M (built with "io-uring+direct-io")
+[1M_buffered_1G_r1] ef=32   recall@10=0.8857 p50=14300.6us p99=31660.6us
+[1M_buffered_1G_r1] ef=64   recall@10=0.9402 p50=32254.1us p99=138804.3us
+[1M_buffered_1G_r1] cold search ef=64: p50=29820.1us p99=106328.3us | 33.31s | CPU 39% of a core (0.4 cores) | device read 1.6 GiB (1.6 MiB/query), write 0 B | cache hit 96.2% | 667.0 page reads/query | prefetch batch 9.2 | I/O wait 89% of wall
+
+### 1M_buffered_1G_r1 — n=1000000 dim=128 metric=L2 data=file:base.1B.u8bin.first100M r=32 alpha=1.2 l_build=64 entry_points=64 k=10 queries=1000 backend=buffered build_threads=16
+build reused (kept index) | disk 619.8 MiB | reload 1372.7 ms (results identical: true) | exact baseline not run
+
+| ef_search | Recall@10 | p50 µs | p95 µs | p99 µs | QPS (1 thread) | visited | dist. comps | dev. read/query | page reads/query | cache hit |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 0.8857 | 14300.6 | 25765.0 | 31660.6 | 68 | 896.5 | 896.5 | 551.7 KiB | 378.1 | 96.6% |
+| 64 | 0.9402 | 32254.1 | 111210.5 | 138804.3 | 25 | 1426.3 | 1426.3 | 1.7 MiB | 648.2 | 96.0% |
+
+I/O by phase:
+- build:        reused (see built_with in the JSON)
+- reload:       1.37s | CPU 96% of a core (1.0 cores) | device read 26.8 MiB (28 B/vector), write 0 B | cache hit 100.0% | 0.0 page reads/vector | prefetch batch 8.0 | I/O wait 12% of wall
+- cold search:  ef=64 p50 29820.1 us, p99 106328.3 us | 33.31s | CPU 39% of a core (0.4 cores) | device read 1.6 GiB (1.6 MiB/query), write 0 B | cache hit 96.2% | 667.0 page reads/query | prefetch batch 9.2 | I/O wait 89% of wall
+
+[1M_buffered_1G_r1] wrote results/20261209-200311-all/bench/1M_buffered_1G_r1.json
+bench-env: 207.6 s, cgroup peak 1024 MiB, own I/O read 8558.1 MiB write 0.0 MiB, foreign read 3.0 MiB write 45.8 MiB (0.24 MiB/s)
+bench-env: memory limit reached 47015 times (reclaim under the limit)
+bench-env: wrote results/20261209-200311-all/env/env-1M_buffered_1G_r1-20261209T201427.json

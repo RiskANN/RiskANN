@@ -1,0 +1,5 @@
+[suite 20:56:05] results in results/20261209-205558-indexes
+[suite 20:56:12] SKIP 100M under 16384 MiB: the engine needs ~20295 MiB for ids and fixed overhead alone (210 B per vector, open item 4)
+[suite 20:56:12] skipped (not enough memory): 100M_build (memory) 
+[suite 20:56:12] report: results/20261209-205558-indexes/report.md
+[suite 20:56:12] all runs finished
